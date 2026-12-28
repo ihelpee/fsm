@@ -1,0 +1,32 @@
+{
+  "name": "vertical-door",
+  "description": "Door machine with lifecycle callbacks and wildcard transitions.",
+  "spec": {
+    "init": "closed",
+    "transitions": [
+      { "name": "open", "from": "closed", "to": "opened" },
+      { "name": "close", "from": "opened", "to": "closed" },
+      { "name": "break", "from": "*", "to": "broken" },
+      { "name": "fix", "from": "broken", "to": "closed" }
+    ],
+    "callbacks": {
+      "onbeforetransition": { "closed": "open" },
+      "onaftertransition": { "*": ["open", "close"] },
+      "ontransitionerror": { "*": ["open", "close", "break"] }
+    }
+  },
+  "expect": {
+    "initialState": "closed",
+    "transitions": [
+      { "event": "open", "from": "closed", "to": "opened" },
+      { "event": "close", "from": "opened", "to": "closed" },
+      { "event": "break", "from": "closed", "to": "broken" },
+      { "event": "break", "from": "opened", "to": "broken" },
+      { "event": "fix", "from": "broken", "to": "closed" }
+    ],
+    "invalid": [
+      { "event": "open", "from": "opened" },
+      { "event": "fix", "from": "closed" }
+    ]
+  }
+}

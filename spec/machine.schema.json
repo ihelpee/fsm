@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/ihelpee/fsm/main/spec/machine.schema.json",
+  "title": "fsm machine specification",
+  "description": "Language-neutral description of a finite state machine. Every implementation (ts/, go/, rust/, python/) must accept this shape and pass the contract tests in contracts/.",
+  "type": "object",
+  "required": ["init", "transitions"],
+  "additionalProperties": false,
+  "properties": {
+    "init": {
+      "description": "Initial state name.",
+      "type": "string",
+      "minLength": 1
+    },
+    "transitions": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/transition" }
+    },
+    "callbacks": {
+      "description": "Optional lifecycle hooks. Keys are hook names; values are object maps of state-or-'*' to event names (which may be arrays).",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "array", "items": { "type": "string" } }
+          ]
+        }
+      }
+    },
+    "data": {
+      "description": "Optional initial data mixed into the machine instance.",
+      "type": "object"
+    }
+  },
+  "definitions": {
+    "transition": {
+      "type": "object",
+      "required": ["name", "from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Event name. Becomes a method on the machine.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "from": {
+          "description": "Source state, list of source states, or '*' (any state).",
+          "oneOf": [
+            { "type": "string" },
+            { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+          ]
+        },
+        "to": {
+          "description": "Destination state.",
+          "type": "string",
+          "minLength": 1
+        },
+        "unless": {
+          "description": "Optional guard: event name that, when applicable, blocks this transition.",
+          "type": "string"
+        },
+        "if": {
+          "description": "Optional guard event name evaluated before the transition.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

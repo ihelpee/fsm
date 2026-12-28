@@ -1,0 +1,66 @@
+{
+  "name": "@ihelpee/fsm",
+  "version": "0.1.0",
+  "description": "A finite state machine library for JavaScript and TypeScript — the multi-language fsm core",
+  "homepage": "https://github.com/ihelpee/fsm#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ihelpee/fsm.git"
+  },
+  "keywords": [
+    "finite state machine",
+    "state machine",
+    "fsm",
+    "server",
+    "client"
+  ],
+  "author": "Alex Gotardi",
+  "license": "MIT",
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/es/index.mjs",
+  "types": "./dist/index.d.ts",
+  "browser": "./dist/umd/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/es/index.mjs",
+      "require": "./dist/cjs/index.js",
+      "default": "./dist/umd/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "rimraf dist && rollup -c && tsc -p tsconfig.types.json",
+    "build:prod": "rimraf dist && rollup -c --environment NODE_ENV:production",
+    "watch": "rimraf dist && rollup -cw",
+    "lint": "eslint src test",
+    "lint:fix": "eslint src test --fix",
+    "test": "jest",
+    "coverage": "jest --coverage",
+    "test:types": "tsc -p test/types/tsconfig.json"
+  },
+  "devDependencies": {
+    "@rollup/plugin-commonjs": "^28.0.9",
+    "@rollup/plugin-json": "^6.1.0",
+    "@rollup/plugin-node-resolve": "^15.3.1",
+    "@rollup/plugin-terser": "^1.0.2",
+    "@rollup/plugin-typescript": "^12.3.1",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^14.14.10",
+    "eslint": "^9.39.5",
+    "jest": "^30.5.2",
+    "rimraf": "^6.1.4",
+    "rollup": "^4.69.3",
+    "ts-jest": "^29.4.15",
+    "tslib": "^2.9.1",
+    "typescript": "~5.6",
+    "typescript-eslint": "^8.74.0"
+  }
+}

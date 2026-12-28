@@ -1,0 +1,26 @@
+{
+  "name": "traffic-light",
+  "description": "Minimal machine: green -> yellow -> red -> yellow -> green.",
+  "spec": {
+    "init": "green",
+    "transitions": [
+      { "name": "warn", "from": "green", "to": "yellow" },
+      { "name": "panic", "from": "yellow", "to": "red" },
+      { "name": "calm", "from": "red", "to": "yellow" },
+      { "name": "clear", "from": "yellow", "to": "green" }
+    ]
+  },
+  "expect": {
+    "initialState": "green",
+    "transitions": [
+      { "event": "warn", "from": "green", "to": "yellow" },
+      { "event": "panic", "from": "yellow", "to": "red" },
+      { "event": "calm", "from": "red", "to": "yellow" },
+      { "event": "clear", "from": "yellow", "to": "green" }
+    ],
+    "invalid": [
+      { "event": "panic", "from": "green" },
+      { "event": "clear", "from": "red" }
+    ]
+  }
+}

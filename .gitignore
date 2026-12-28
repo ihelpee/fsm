@@ -1,0 +1,33 @@
+# root allowlist note: only cross-cutting files belong at the root.
+# A CI check enforces that; keep this file to shared ignores only.
+
+# node / typescript
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# go
+go/bin/
+
+# rust
+rust/target/
+
+# python
+__pycache__/
+*.py[cod]
+.python-version
+.venv/
+venv/
+*.egg-info/
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# prumo (if adopted per-language later)
+.prumo/
+.worktrees/
+.agents/

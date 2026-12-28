@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  root-allowlist:
+    name: root allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fail on unexpected root files
+        run: |
+          allowed="README.md LICENSE .gitignore .git .github spec contracts go rust python ts"
+          unexpected=$(ls -A | grep -vxF -f <(printf '%s\n' $allowed) || true)
+          if [ -n "$unexpected" ]; then
+            echo "Unexpected files at the repository root:"
+            echo "$unexpected"
+            echo "Root is reserved for cross-cutting files. Put language files inside their folder."
+            exit 1
+          fi
+
+  ts:
+    name: typescript (@ihelpee/fsm)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-audit --no-fund
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  go:
+    name: go (github.com/ihelpee/fsm/go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - run: go vet ./...
+      - run: go test ./...
+
+  rust:
+    name: rust (ihelpee-fsm)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+
+  python:
+    name: python (ihelpee-fsm)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - run: pytest tests/ -q
