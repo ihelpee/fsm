@@ -1,0 +1,8 @@
+# fsm — Go (github.com/ihelpee/fsm/go)
+# Run: docker compose -f go/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: go/Dockerfile
+    image: ihelpee/fsm-go-test

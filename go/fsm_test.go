@@ -1,12 +1,201 @@
 package fsm
 
-import "testing"
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"testing"
+)
 
-// TestPlaceholder ensures the package compiles and tests run.
-// Replace with contract-driven tests once the engine is ported.
-func TestPlaceholder(t *testing.T) {
-	_, err := New(nil)
-	if err == nil {
-		t.Fatal("expected not-implemented error, got nil")
+// Contract v1 runner: reads spec/examples/*.json and asserts the shared
+// behaviour documented in contracts/README.md.
+
+type transition struct {
+	Name string      `json:"name"`
+	From interface{} `json:"from"`
+	To   string      `json:"to"`
+}
+
+type fixtureSpec struct {
+	Init        string       `json:"init"`
+	Transitions []transition `json:"transitions"`
+}
+
+type contractCase struct {
+	Setup []string `json:"setup"`
+	Event string   `json:"event"`
+	To    string   `json:"to"`
+	State string   `json:"state"`
+}
+
+type fixtureExpect struct {
+	InitialState string         `json:"initialState"`
+	Cases        []contractCase `json:"cases"`
+	Invalid      []contractCase `json:"invalid"`
+}
+
+type fixture struct {
+	Name   string        `json:"name"`
+	Spec   fixtureSpec   `json:"spec"`
+	Expect fixtureExpect `json:"expect"`
+}
+
+func loadFixtures(t *testing.T) []fixture {
+	t.Helper()
+	dir := filepath.Join("..", "spec", "examples")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read examples dir: %v", err)
+	}
+	var out []fixture
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".json" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		var f fixture
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatalf("parse %s: %v", e.Name(), err)
+		}
+		out = append(out, f)
+	}
+	if len(out) == 0 {
+		t.Fatal("no fixtures found")
+	}
+	return out
+}
+
+func build(t *testing.T, f fixture) *Machine {
+	t.Helper()
+	m, err := New(Spec{
+		Init: f.Spec.Init,
+		Transitions: func() []Transition {
+			out := make([]Transition, 0, len(f.Spec.Transitions))
+			for _, tr := range f.Spec.Transitions {
+				out = append(out, Transition{Name: tr.Name, From: tr.From, To: tr.To})
+			}
+			return out
+		}(),
+	})
+	if err != nil {
+		t.Fatalf("build machine: %v", err)
+	}
+	return m
+}
+
+func setup(t *testing.T, m *Machine, events []string) {
+	t.Helper()
+	for _, ev := range events {
+		if ok, err := m.Fire(ev); err != nil || !ok {
+			t.Fatalf("setup event %q: ok=%v err=%v", ev, ok, err)
+		}
 	}
 }
+
+func TestContract(t *testing.T) {
+	fixtures := loadFixtures(t)
+
+	for _, f := range fixtures {
+		f := f
+		t.Run(f.Name+"/initial", func(t *testing.T) {
+			m := build(t, f)
+			if m.State() != f.Expect.InitialState {
+				t.Fatalf("initial state = %q, want %q", m.State(), f.Expect.InitialState)
+			}
+		})
+
+		for i, c := range f.Expect.Cases {
+			c := c
+			t.Run(f.Name+"/case_"+itoa(i), func(t *testing.T) {
+				m := build(t, f)
+				setup(t, m, c.Setup)
+				if !m.Can(c.Event) {
+					t.Fatalf("can(%q) = false, want true", c.Event)
+				}
+				if ok, err := m.Fire(c.Event); err != nil || !ok {
+					t.Fatalf("fire(%q): ok=%v err=%v", c.Event, ok, err)
+				}
+				if m.State() != c.To {
+					t.Fatalf("state = %q, want %q", m.State(), c.To)
+				}
+			})
+		}
+
+		for i, c := range f.Expect.Invalid {
+			c := c
+			t.Run(f.Name+"/invalid_"+itoa(i), func(t *testing.T) {
+				m := build(t, f)
+				setup(t, m, c.Setup)
+				// unknown event: can() is false; known event from another
+				// state: can() may be true but Fire must fail without moving
+				_, err := m.Fire(c.Event)
+				if err == nil {
+					t.Fatalf("fire(%q) succeeded, want error", c.Event)
+				}
+				if !errors.Is(err, ErrInvalid) {
+					t.Fatalf("fire(%q) error = %v, want ErrInvalid", c.Event, err)
+				}
+				if m.State() != c.State {
+					t.Fatalf("state = %q, want %q (unchanged)", m.State(), c.State)
+				}
+				if c.Event == "nonexistent" && m.Can(c.Event) {
+					t.Fatalf("can(%q) = true for unknown event", c.Event)
+				}
+			})
+		}
+	}
+}
+
+func TestTransitionsSorted(t *testing.T) {
+	m, err := New(Spec{
+		Init: "a",
+		Transitions: []Transition{
+			{Name: "zeta", From: "a", To: "b"},
+			{Name: "alpha", From: "a", To: "c"},
+			{Name: "mid", From: "*", To: "a"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := m.Transitions()
+	want := []string{"alpha", "mid", "zeta"}
+	if len(got) != len(want) {
+		t.Fatalf("transitions = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("transitions = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestInvalidSpec(t *testing.T) {
+	if _, err := New(Spec{Init: ""}); err == nil {
+		t.Fatal("expected error for empty init")
+	}
+	if _, err := New(Spec{Init: "a", Transitions: []Transition{{Name: "x", From: "a", To: ""}}}); err == nil {
+		t.Fatal("expected error for empty to")
+	}
+}
+
+func itoa(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var b [20]byte
+	pos := len(b)
+	for i > 0 {
+		pos--
+		b[pos] = byte('0' + i%10)
+		i /= 10
+	}
+	return string(b[pos:])
+}
+
+var _ = sort.Strings

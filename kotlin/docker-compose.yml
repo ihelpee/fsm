@@ -1,0 +1,8 @@
+# fsm — Kotlin (io.github.ihelpee:fsm)
+# Run: docker compose -f kotlin/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: kotlin/Dockerfile
+    image: ihelpee/fsm-kt-test

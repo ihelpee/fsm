@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fail on unexpected root files
         run: |
-          allowed="README.md LICENSE .gitignore .git .github spec contracts go rust python ts ruby rattle blood"
+          allowed="README.md LICENSE .gitignore .git .github spec contracts go rust python ts ruby php kotlin swift"
           unexpected=$(ls -A | grep -vxF -f <(printf '%s\n' $allowed) || true)
           if [ -n "$unexpected" ]; then
             echo "Unexpected files at the repository root:"
@@ -22,70 +22,60 @@ jobs:
             exit 1
           fi
 
+  # One job per language: builds the language's Dockerfile (context = repo
+  # root, so spec/ and contracts/ are available) and runs its tests isolated.
   ts:
     name: typescript (@ihelpee/fsm)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ts
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - run: npm install --no-audit --no-fund
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
+      - run: docker compose -f ts/docker-compose.yml up --build --abort-on-container-exit
 
   go:
     name: go (github.com/ihelpee/fsm/go)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: go
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.22'
-      - run: go vet ./...
-      - run: go test ./...
+      - run: docker compose -f go/docker-compose.yml up --build --abort-on-container-exit
 
   rust:
     name: rust (ihelpee-fsm)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: rust
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test
+      - run: docker compose -f rust/docker-compose.yml up --build --abort-on-container-exit
 
   python:
     name: python (ihelpee-fsm)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: python
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: pip install pytest
-      - run: pytest tests/ -q
+      - run: docker compose -f python/docker-compose.yml up --build --abort-on-container-exit
 
   ruby:
     name: ruby (ihelpee-fsm)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ruby
     steps:
       - uses: actions/checkout@v4
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.3'
-      - run: ruby -Ilib -Itest test/test_placeholder.rb
+      - run: docker compose -f ruby/docker-compose.yml up --build --abort-on-container-exit
+
+  php:
+    name: php (ihelpee/fsm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f php/docker-compose.yml up --build --abort-on-container-exit
+
+  kotlin:
+    name: kotlin (io.github.ihelpee:fsm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f kotlin/docker-compose.yml up --build --abort-on-container-exit
+
+  swift:
+    name: swift (IhelpeeFsm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f swift/docker-compose.yml up --build --abort-on-container-exit

@@ -14,7 +14,7 @@ Gem::Specification.new do |spec|
     specification in spec/ and must pass the contract tests in contracts/.
   DESC
   spec.homepage = 'https://github.com/ihelpee/fsm'
-  spec.license = 'MIT'
+  spec.license = 'Apache-2.0'
   spec.required_ruby_version = '>= 3.0'
 
   spec.files = Dir['lib/**/*.rb'] + ['README.md']

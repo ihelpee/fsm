@@ -1,0 +1,8 @@
+# fsm — Rust (ihelpee-fsm)
+# Run: docker compose -f rust/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: rust/Dockerfile
+    image: ihelpee/fsm-rs-test

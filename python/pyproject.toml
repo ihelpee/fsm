@@ -2,9 +2,8 @@
 name = "ihelpee-fsm"
 version = "0.1.0"
 description = "Python implementation of the fsm state machine"
-readme = { file = "../README.md", content-type = "text/markdown" }
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 authors = [{ name = "Alex Gotardi", email = "alexgotardi@gmail.com" }]
 dependencies = []
 

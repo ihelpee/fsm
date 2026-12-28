@@ -1,0 +1,32 @@
+{
+    "name": "ihelpee/fsm",
+    "description": "PHP implementation of the fsm state machine",
+    "type": "library",
+    "license": "Apache-2.0",
+    "authors": [
+        {
+            "name": "Alex Gotardi",
+            "email": "alexgotardi@gmail.com"
+        }
+    ],
+    "homepage": "https://github.com/ihelpee/fsm",
+    "require": {
+        "php": ">=8.1"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Ihelpee\\Fsm\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Ihelpee\\Fsm\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    }
+}

@@ -1,0 +1,8 @@
+# fsm — Swift (IhelpeeFsm)
+# Run: docker compose -f swift/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: swift/Dockerfile
+    image: ihelpee/fsm-swift-test

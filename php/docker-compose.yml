@@ -1,0 +1,8 @@
+# fsm — PHP (ihelpee/fsm)
+# Run: docker compose -f php/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: php/Dockerfile
+    image: ihelpee/fsm-php-test

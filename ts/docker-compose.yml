@@ -1,0 +1,8 @@
+# fsm — TypeScript (@ihelpee/fsm)
+# Run: docker compose -f ts/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: ts/Dockerfile
+    image: ihelpee/fsm-ts-test

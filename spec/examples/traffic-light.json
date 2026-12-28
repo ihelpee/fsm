@@ -12,15 +12,16 @@
   },
   "expect": {
     "initialState": "green",
-    "transitions": [
-      { "event": "warn", "from": "green", "to": "yellow" },
-      { "event": "panic", "from": "yellow", "to": "red" },
-      { "event": "calm", "from": "red", "to": "yellow" },
-      { "event": "clear", "from": "yellow", "to": "green" }
+    "cases": [
+      { "setup": [], "event": "warn", "to": "yellow" },
+      { "setup": ["warn"], "event": "panic", "to": "red" },
+      { "setup": ["warn", "panic"], "event": "calm", "to": "yellow" },
+      { "setup": ["warn", "panic", "calm"], "event": "clear", "to": "green" }
     ],
     "invalid": [
-      { "event": "panic", "from": "green" },
-      { "event": "clear", "from": "red" }
+      { "setup": [], "event": "panic", "state": "green" },
+      { "setup": ["warn"], "event": "warn", "state": "yellow" },
+      { "setup": [], "event": "nonexistent", "state": "green" }
     ]
   }
 }

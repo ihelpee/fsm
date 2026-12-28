@@ -1,0 +1,8 @@
+# fsm — Python (ihelpee-fsm)
+# Run: docker compose -f python/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: python/Dockerfile
+    image: ihelpee/fsm-py-test

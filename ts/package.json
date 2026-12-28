@@ -15,7 +15,7 @@
     "client"
   ],
   "author": "Alex Gotardi",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "sideEffects": false,
   "main": "./dist/cjs/index.js",
   "module": "./dist/es/index.mjs",

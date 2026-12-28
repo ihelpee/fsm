@@ -1,6 +1,6 @@
 {
   "name": "vertical-door",
-  "description": "Door machine with lifecycle callbacks and wildcard transitions.",
+  "description": "Door machine with a wildcard transition: any state can break.",
   "spec": {
     "init": "closed",
     "transitions": [
@@ -11,22 +11,22 @@
     ],
     "callbacks": {
       "onbeforetransition": { "closed": "open" },
-      "onaftertransition": { "*": ["open", "close"] },
-      "ontransitionerror": { "*": ["open", "close", "break"] }
+      "onaftertransition": { "*": ["open", "close"] }
     }
   },
   "expect": {
     "initialState": "closed",
-    "transitions": [
-      { "event": "open", "from": "closed", "to": "opened" },
-      { "event": "close", "from": "opened", "to": "closed" },
-      { "event": "break", "from": "closed", "to": "broken" },
-      { "event": "break", "from": "opened", "to": "broken" },
-      { "event": "fix", "from": "broken", "to": "closed" }
+    "cases": [
+      { "setup": [], "event": "open", "to": "opened" },
+      { "setup": ["open"], "event": "close", "to": "closed" },
+      { "setup": [], "event": "break", "to": "broken" },
+      { "setup": ["open"], "event": "break", "to": "broken" },
+      { "setup": ["break"], "event": "fix", "to": "closed" }
     ],
     "invalid": [
-      { "event": "open", "from": "opened" },
-      { "event": "fix", "from": "closed" }
+      { "setup": ["open"], "event": "open", "state": "opened" },
+      { "setup": [], "event": "fix", "state": "closed" },
+      { "setup": [], "event": "close", "state": "closed" }
     ]
   }
 }

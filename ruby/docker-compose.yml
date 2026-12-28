@@ -1,0 +1,8 @@
+# fsm — Ruby (ihelpee-fsm)
+# Run: docker compose -f ruby/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: ruby/Dockerfile
+    image: ihelpee/fsm-rb-test

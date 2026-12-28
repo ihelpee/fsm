@@ -35,3 +35,14 @@ ruby/vendor/bundle/
 .prumo/
 .worktrees/
 .agents/
+# php
+php/vendor/
+php/composer.lock
+
+# swift
+swift/.build/
+
+# kotlin
+kotlin/.gradle/
+kotlin/build/
+.idea/
