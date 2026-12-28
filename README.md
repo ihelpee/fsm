@@ -12,6 +12,7 @@ language implementation, which each live in their own top-level folder:
 | `go/`    | Go            | `github.com/ihelpee/fsm/go`      |
 | `rust/`  | Rust          | `ihelpee-fsm` (crates.io)        |
 | `python/`| Python        | `ihelpee-fsm` (PyPI)             |
+| `ruby/`  | Ruby          | `ihelpee-fsm` (RubyGems)         |
 
 ## Layout
 
@@ -25,7 +26,8 @@ fsm/
 ├── ts/          # TypeScript implementation → @ihelpee/fsm
 ├── go/          # Go implementation → github.com/ihelpee/fsm/go
 ├── rust/        # Rust implementation → ihelpee-fsm
-└── python/      # Python implementation → ihelpee-fsm
+├── python/      # Python implementation → ihelpee-fsm
+└── ruby/        # Ruby implementation → ihelpee-fsm
 ```
 
 ## Rules of the road

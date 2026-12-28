@@ -21,6 +21,10 @@ __pycache__/
 venv/
 *.egg-info/
 
+# ruby
+ruby/.bundle/
+ruby/vendor/bundle/
+
 # editors / os
 .DS_Store
 .idea/
