@@ -88,9 +88,14 @@ jobs:
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             cp ihelpee_fsm.dll ../../dist/ 2>/dev/null || true
             zip -j "../../dist/ihelpee-fsm-${{ matrix.target }}.zip" *.dll *.lib 2>/dev/null || true
+          elif [ "${{ matrix.os }}" = "macos-latest" ]; then
+            # macOS builds a dylib + rlib
+            tar czf "../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" libihelpee_fsm.dylib libihelpee_fsm.rlib 2>/dev/null || \
+            tar czf "../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" *.dylib *.rlib 2>/dev/null || true
           else
-            tar czf "../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" libihelpee_fsm.* 2>/dev/null || \
-            tar czf "../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" . --exclude='*.d' *.a *.so *.dylib 2>/dev/null || true
+            # linux builds an rlib (static library for Rust consumers)
+            tar czf "../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" libihelpee_fsm.rlib 2>/dev/null || \
+            tar czf "../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" *.rlib *.a *.so 2>/dev/null || true
           fi
       - uses: actions/upload-artifact@v4
         with:
