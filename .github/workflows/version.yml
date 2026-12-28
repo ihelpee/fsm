@@ -176,13 +176,15 @@ jobs:
       - name: create and push the tag
         run: |
           set -euo pipefail
-          msg="${{ github.event.head_commit.message }}"
-          # find the chore(release): vX.Y.Z line anywhere in the message
-          tag=$(echo "$msg" | sed -n 's/.*chore(release): \(v[0-9.]*\).*/\1/p' | head -1)
+          # Read the message from the event file: interpolating a multiline
+          # commit message into the script body corrupts the sed command.
+          tag=$(python3 -c "import json; print(json.load(open('$GITHUB_EVENT_PATH'))['head_commit']['message'])" \
+            | sed -n 's/.*chore(release): \(v[0-9][0-9.]*\).*/\1/p' | head -1)
           if [ -z "$tag" ]; then
             echo "release commit without a parseable tag; nothing to do"
             exit 0
           fi
+          echo "tagging ${tag}"
           if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
             echo "tag ${tag} already exists"
             exit 0
