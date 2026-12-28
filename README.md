@@ -14,7 +14,7 @@ language implementation, which each live in their own top-level folder:
 | `python/` | Python         | `ihelpee-fsm` (PyPI)             |
 | `ruby/`   | Ruby           | `ihelpee-fsm` (RubyGems)         |
 | `rattle/` | Rattle         | TBD (no registry yet)            |
-| `blood/`  | Blood          | TBD (no registry yet)            |
+| `blood/`  | Blood          | TBD (pre-alpha, no registry)     |
 
 ## Layout
 
@@ -31,7 +31,7 @@ fsm/
 ├── python/      # Python implementation → ihelpee-fsm
 ├── ruby/        # Ruby implementation → ihelpee-fsm
 ├── rattle/      # Rattle implementation (placeholder, TBD registry)
-└── blood/       # Blood implementation (placeholder, TBD registry)
+└── blood/       # Blood implementation (placeholder, pre-alpha)
 ```
 
 ## Rules of the road
