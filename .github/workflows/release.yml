@@ -209,6 +209,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" dist/* \
+            -R "${GITHUB_REPOSITORY}" \
             --title "fsm ${GITHUB_REF_NAME}" \
             --notes "Multi-language finite state machine release.
 
