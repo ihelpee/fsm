@@ -43,18 +43,18 @@ jobs:
       matrix:
         goos: [linux, darwin, windows]
         goarch: [amd64, arm64]
-    defaults:
-      run:
-        working-directory: go
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.22'
-      - run: go test ./...
+      - name: test
+        working-directory: go
+        run: go test ./...
       - name: build library zip (source distribution)
         run: |
-          zip -r "../dist/fsm-go-src-${{ matrix.goos }}-${{ matrix.goarch }}.zip" . -x '../dist/*'
+          mkdir -p dist
+          (cd go && zip -r "../dist/fsm-go-src-${{ matrix.goos }}-${{ matrix.goarch }}.zip" . -x '../dist/*')
       - uses: actions/upload-artifact@v4
         with:
           name: go-src-${{ matrix.goos }}-${{ matrix.goarch }}
@@ -84,12 +84,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p ../dist
+          cd target/release
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            cp target/release/ihelpee_fsm.dll ../dist/ 2>/dev/null || true
-            zip -j "../dist/ihelpee-fsm-${{ matrix.target }}.zip" ../dist/*.dll ../dist/*.lib 2>/dev/null || true
+            cp ihelpee_fsm.dll ../../dist/ 2>/dev/null || true
+            zip -j "../../dist/ihelpee-fsm-${{ matrix.target }}.zip" *.dll *.lib 2>/dev/null || true
           else
-            tar czf "../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" -C target/release libihelpee_fsm.* 2>/dev/null || \
-            tar czf "../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" -C target/release . --exclude='*.d' *.a *.so *.dylib 2>/dev/null || true
+            tar czf "../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" libihelpee_fsm.* 2>/dev/null || \
+            tar czf "../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" . --exclude='*.d' *.a *.so *.dylib 2>/dev/null || true
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -99,17 +100,20 @@ jobs:
   python:
     name: python — wheel + sdist
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: python
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install pytest hatchling build
-      - run: pytest tests/ -q
-      - run: python -m build
+      - name: install
+        working-directory: python
+        run: pip install pytest hatchling build .
+      - name: test
+        working-directory: python
+        run: pytest tests/ -q
+      - name: build
+        working-directory: python
+        run: python -m build
       - uses: actions/upload-artifact@v4
         with:
           name: python-dist
@@ -136,20 +140,20 @@ jobs:
   php:
     name: php — source archive
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: php
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-      - run: composer install --no-interaction
-      - run: vendor/bin/phpunit
-      - run: php tests/run.php
+      - name: install
+        working-directory: php
+        run: composer install --no-interaction
+      - name: test
+        working-directory: php
+        run: vendor/bin/phpunit && php tests/run.php
       - name: package source (Packagist-style dist)
         run: |
-          cd ..
+          mkdir -p dist
           zip -r "dist/ihelpee-fsm-php.zip" php -x "php/vendor/*" "php/.phpunit.result.cache"
       - uses: actions/upload-artifact@v4
         with:

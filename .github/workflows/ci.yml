@@ -95,9 +95,13 @@ jobs:
       - name: Contract fixtures + portable suite
         run: ./run_tests spec/examples
       - name: Hook exceptions propagate (child mode aborts)
+        # The child aborts via panic, so the runner step itself must not
+        # treat the non-zero exit as a failure: capture it first.
         run: |
+          set +e
           ./run_tests spec/examples --hook-panic > /dev/null 2> panic.err
           code=$?
+          set -e
           if [ $code -eq 0 ]; then
             echo "FAIL: hook-panic child did not abort"
             exit 1
