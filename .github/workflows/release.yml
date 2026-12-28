@@ -11,6 +11,15 @@ on:
   push:
     tags:
       - 'v*'
+  # Tags pushed by the GITHUB_TOKEN (the version.yml bot) do not trigger
+  # workflows by default on GitHub; this manual trigger lets the version
+  # workflow (or a human) kick the release for a tag explicitly.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v0.1.0)'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -218,9 +227,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
+          # tag push: GITHUB_REF_NAME is the tag; workflow_dispatch: the
+          # input tag
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "releasing ${TAG}"
+          gh release create "${TAG}" dist/* \
             -R "${GITHUB_REPOSITORY}" \
-            --title "fsm ${GITHUB_REF_NAME}" \
+            --title "fsm ${TAG}" \
             --notes "Multi-language finite state machine release.
 
           One specification, one semantics: the TypeScript core and ports in
