@@ -5,11 +5,6 @@ A real implementation of the fsm state machine in
 Rust-like language (research preview). It reads the language-neutral
 specification in `spec/` and passes the contract tests in `contracts/`.
 
-> The previous placeholder here pointed at the wrong repository
-> (`vunokfertoas/rattle`, an unrelated stub). The language is
-> `anthropics/rattle`; see its `skills/rattle/SKILL.md`,
-> `rattle/docs/GUIDE.md` and `rattle/docs/REFERENCE.md`.
-
 ## What is implemented
 
 Contract **v2** (`contracts/README.md`), in the **Rust dialect**
