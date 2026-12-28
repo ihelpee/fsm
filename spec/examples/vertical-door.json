@@ -10,8 +10,8 @@
       { "name": "fix", "from": "broken", "to": "closed" }
     ],
     "callbacks": {
-      "onbeforetransition": { "closed": "open" },
-      "onaftertransition": { "*": ["open", "close"] }
+      "onBeforeTransition": { "closed": ["open"] },
+      "onAfterTransition": { "*": ["open", "close"] }
     }
   },
   "expect": {

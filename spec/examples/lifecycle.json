@@ -1,0 +1,98 @@
+{
+  "name": "lifecycle-order",
+  "description": "Full lifecycle hook order for a single transition, with data, halt and veto.",
+  "spec": {
+    "init": "closed",
+    "data": { "author": "fsm", "version": 2 },
+    "transitions": [
+      { "name": "open", "from": "closed", "to": "opened" },
+      { "name": "close", "from": "opened", "to": "closed" }
+    ],
+    "callbacks": {
+      "onBeforeTransition": { "*": ["open", "close"] },
+      "onBefore": { "*": ["open", "close"] },
+      "onLeaveState": { "*": ["open", "close"] },
+      "onLeave": { "closed": ["open"], "opened": ["close"] },
+      "onTransition": { "*": ["open", "close"] },
+      "onEnterState": { "*": ["open", "close"] },
+      "onEnter": { "opened": ["open"], "closed": ["close"] },
+      "onState": { "opened": ["open"], "closed": ["close"] },
+      "onAfterTransition": { "*": ["open", "close"] },
+      "onAfter": { "*": ["open", "close"] },
+      "on": { "*": ["open", "close"] }
+    }
+  },
+  "expect": {
+    "initialState": "closed",
+    "data": { "author": "fsm", "version": 2 },
+    "cases": [
+      { "setup": [], "event": "open", "to": "opened" },
+      { "setup": ["open"], "event": "close", "to": "closed" }
+    ],
+    "invalid": [
+      { "setup": [], "event": "close", "state": "closed" }
+    ],
+    "lifecycle": [
+      {
+        "setup": [],
+        "event": "open",
+        "order": [
+          "onBeforeTransition",
+          "onBeforeOpen",
+          "onLeaveState",
+          "onLeaveClosed",
+          "onTransition",
+          "onEnterState",
+          "onEnterOpened",
+          "onOpened",
+          "onAfterTransition",
+          "onAfterOpen",
+          "onOpen"
+        ]
+      },
+      {
+        "setup": ["open"],
+        "event": "close",
+        "order": [
+          "onBeforeTransition",
+          "onBeforeClose",
+          "onLeaveState",
+          "onLeaveOpened",
+          "onTransition",
+          "onEnterState",
+          "onEnterClosed",
+          "onClosed",
+          "onAfterTransition",
+          "onAfterClose",
+          "onClose"
+        ]
+      }
+    ],
+    "halted": [
+      {
+        "setup": [],
+        "event": "open",
+        "state": "closed",
+        "veto": "onBeforeOpen",
+        "notRun": [
+          "onLeaveState",
+          "onLeaveClosed",
+          "onTransition",
+          "onEnterState",
+          "onEnterOpened",
+          "onOpened",
+          "onAfterTransition",
+          "onAfterOpen",
+          "onOpen"
+        ]
+      },
+      {
+        "setup": [],
+        "event": "open",
+        "state": "opened",
+        "veto": "onEnterOpened",
+        "notRun": ["onOpened", "onAfterTransition", "onAfterOpen", "onOpen"]
+      }
+    ]
+  }
+}

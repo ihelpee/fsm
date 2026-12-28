@@ -1,0 +1,102 @@
+// contract_tests — the contract v2 runner tests: every fixture in
+// spec/examples/ must pass the same behaviour (contracts/README.md).
+
+namespace blood;
+
+const FIXTURES_DIR: str = "/repo/spec/examples"
+
+test "the fixtures directory holds fixtures" {
+    provide { std.sys.SystemFs } {
+        let fixtures = read_fixtures(FIXTURES_DIR)?
+        assert fixtures.len() > 0
+    }
+}
+
+test "lifecycle-order: initial state" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "lifecycle-order")?
+        let m = machine_for(f)?
+        assert m.state == f.expect.initial_state
+    }
+}
+
+test "lifecycle-order: data is readable" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "lifecycle-order")?
+        let m = machine_for(f)?
+        assert (m.data.get("author")?.as_str() ?? "") == "fsm"
+        assert (m.data.get("version")?.as_i64() ?? 0) == 2
+    }
+}
+
+test "lifecycle-order: cases" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "lifecycle-order")?
+        assert run_cases(f)?
+    }
+}
+
+test "lifecycle-order: invalid" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "lifecycle-order")?
+        assert run_invalid(f)?
+    }
+}
+
+test "lifecycle-order: lifecycle order" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "lifecycle-order")?
+        assert run_lifecycle(f)?
+    }
+}
+
+test "lifecycle-order: halted" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "lifecycle-order")?
+        assert run_halted(f)?
+    }
+}
+
+test "traffic-light: initial state" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "traffic-light")?
+        let m = machine_for(f)?
+        assert m.state == f.expect.initial_state
+    }
+}
+
+test "traffic-light: cases" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "traffic-light")?
+        assert run_cases(f)?
+    }
+}
+
+test "traffic-light: invalid" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "traffic-light")?
+        assert run_invalid(f)?
+    }
+}
+
+test "vertical-door: initial state" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "vertical-door")?
+        let m = machine_for(f)?
+        assert m.state == f.expect.initial_state
+    }
+}
+
+test "vertical-door: cases" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "vertical-door")?
+        assert run_cases(f)?
+    }
+}
+
+test "vertical-door: invalid" {
+    provide { std.sys.SystemFs } {
+        let f = fixture_or_fail(FIXTURES_DIR, "vertical-door")?
+        assert run_invalid(f)?
+    }
+}

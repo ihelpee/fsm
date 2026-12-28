@@ -1,9 +1,11 @@
 [package]
 name = "ihelpee-fsm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Rust implementation of the fsm state machine"
 license = "Apache-2.0"
+authors = ["Alex Gotardi <https://github.com/alexgotardi>"]
+homepage = "https://github.com/ihelpee/fsm"
 repository = "https://github.com/ihelpee/fsm"
 readme = "../README.md"
 

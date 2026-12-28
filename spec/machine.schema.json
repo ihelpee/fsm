@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/ihelpee/fsm/main/spec/machine.schema.json",
-  "title": "fsm machine specification",
-  "description": "Language-neutral description of a finite state machine. Every implementation (ts/, go/, rust/, python/) must accept this shape and pass the contract tests in contracts/.",
+  "title": "fsm machine specification (contract v2)",
+  "description": "Language-neutral description of a finite state machine. Every implementation (ts/, go/, rust/, python/, ruby/, php/, kotlin/, swift/) must accept this shape and pass the contract tests in contracts/. Contract v2 semantics: contracts/README.md.",
   "type": "object",
   "required": ["init", "transitions"],
   "additionalProperties": false,
@@ -18,7 +18,7 @@
       "items": { "$ref": "#/definitions/transition" }
     },
     "callbacks": {
-      "description": "Optional lifecycle hooks. Keys are hook names; values are object maps of state-or-'*' to event names (which may be arrays).",
+      "description": "Lifecycle hooks. Family -> target -> event name (or list). Families: onBeforeTransition, onBefore, onLeaveState, onLeave, onTransition, onEnterState, onEnter, onState, onAfterTransition, onAfter, on. Targets are event names (onBeforeTransition/onBefore/onAfter/on families) or state names (onLeave/onEnter/onState families); '*' matches any. See contracts/README.md for the execution order and halt semantics.",
       "type": "object",
       "additionalProperties": {
         "type": "object",
@@ -31,7 +31,7 @@
       }
     },
     "data": {
-      "description": "Optional initial data mixed into the machine instance.",
+      "description": "Initial data exposed by the machine.",
       "type": "object"
     }
   },
@@ -58,14 +58,6 @@
           "description": "Destination state.",
           "type": "string",
           "minLength": 1
-        },
-        "unless": {
-          "description": "Optional guard: event name that, when applicable, blocks this transition.",
-          "type": "string"
-        },
-        "if": {
-          "description": "Optional guard event name evaluated before the transition.",
-          "type": "string"
         }
       }
     }

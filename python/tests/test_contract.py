@@ -1,4 +1,4 @@
-"""Contract v1 runner: reads spec/examples/*.json and asserts the shared
+"""Contract v2 runner: reads spec/examples/*.json and asserts the shared
 behaviour documented in contracts/README.md."""
 
 import json
@@ -32,6 +32,16 @@ def setup(machine, events):
         assert machine.fire(event), f"setup event {event} failed"
 
 
+def all_hook_ids(fixture):
+    ids = set()
+    for case in fixture["expect"].get("lifecycle", []):
+        ids.update(case["order"])
+    for case in fixture["expect"].get("halted", []):
+        ids.add(case["veto"])
+        ids.update(case["notRun"])
+    return sorted(ids)
+
+
 @pytest.mark.parametrize("name,fixture", FIXTURES, ids=[n for n, _ in FIXTURES])
 def test_contract(name, fixture):
     expect = fixture["expect"]
@@ -39,6 +49,12 @@ def test_contract(name, fixture):
     # initial state
     machine = build(fixture)
     assert machine.state == expect["initialState"]
+
+    # data
+    if "data" in expect:
+        machine = build(fixture)
+        for key, value in expect["data"].items():
+            assert machine.data[key] == value, f"{name}: data[{key}]"
 
     for i, case in enumerate(expect["cases"]):
         machine = build(fixture)
@@ -55,6 +71,49 @@ def test_contract(name, fixture):
         assert machine.state == case["state"], f"{name} invalid {i}: state unchanged"
         if case["event"] == "nonexistent":
             assert machine.cannot(case["event"])
+
+    lifecycle = expect.get("lifecycle", [])
+    halted = expect.get("halted", [])
+    if lifecycle or halted:
+        ids = all_hook_ids(fixture)
+
+        for i, case in enumerate(lifecycle):
+            machine = build(fixture)
+            fired = []
+
+            def make_logger(hook_id):
+                def logger(ctx):
+                    fired.append(hook_id)
+
+                return logger
+
+            for hook_id in ids:
+                machine.observe(hook_id, make_logger(hook_id))
+            setup(machine, case["setup"])
+            fired.clear()
+            assert machine.fire(case["event"])
+            assert fired == case["order"], f"{name} lifecycle {i}: {fired} != {case['order']}"
+
+        for i, case in enumerate(halted):
+            machine = build(fixture)
+            fired = []
+
+            def make_veto(hook_id, veto_id):
+                def hook(ctx):
+                    fired.append(hook_id)
+                    if hook_id == veto_id:
+                        return False
+
+                return hook
+
+            for hook_id in ids:
+                machine.observe(hook_id, make_veto(hook_id, case["veto"]))
+            setup(machine, case["setup"])
+            fired.clear()
+            assert machine.fire(case["event"]) is False, f"{name} halted {i}: fire returned True"
+            assert machine.state == case["state"], f"{name} halted {i}: state"
+            for hook_id in case["notRun"]:
+                assert hook_id not in fired, f"{name} halted {i}: {hook_id} ran despite veto"
 
 
 def test_transitions_sorted():

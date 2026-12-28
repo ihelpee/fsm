@@ -3,26 +3,86 @@
 Language-neutral contract tests. Every implementation must pass the same
 behaviour, described once here and checked per-language.
 
-## Contract v1 — semantics
+The contract is versioned. **v2 supersedes v1** (v1 covered state/can/fire/
+transitions only; v2 adds the full lifecycle, halt, data and `is`). Every
+implementation in this repo must pass all v2 fixtures.
+
+## Contract v2 — semantics
 
 An implementation reads a machine `spec` (see `spec/machine.schema.json`) and
 exposes, in its own idiom:
 
+### Core
+
 - **state** — the current state (starts at `spec.init`);
+- **is(target)** — true when the current state equals `target` (string);
 - **can(event)** — true when `event` is available from the current state.
   A state-specific mapping wins; otherwise the wildcard `*` mapping is used.
   Unknown events are never available. Note: an event declared for *another*
   state is still "available" here — availability is per-event-name, and the
-  rejection happens at fire time (see below);
+  rejection happens at fire time;
 - **cannot(event)** — the negation of `can`;
-- **fire(event)** — when `can(event)` is true, moves to the transition's `to`
-  state and returns true; when the event is unavailable, fire **raises an
-  error** (the state must not change);
+- **fire(event)** — resolves the destination (state-specific mapping wins,
+  then wildcard); when no mapping exists, **raises an error** and the state
+  must not change. When a mapping exists, runs the lifecycle (below) and
+  moves to the destination, returning `true` — or returns `false` when a
+  hook halts the transition;
 - **transitions()** — the events available from the current state
-  (state-specific plus wildcard). The runner compares them as a sorted set.
+  (state-specific plus wildcard), sorted;
+- **allStates() / allTransitions()** — every state / every event declared,
+  sorted;
+- **data** — the key/value pairs of `spec.data`, readable from the machine
+  (the accessor is language-idiomatic: instance properties, a map, or a
+  dictionary).
 
-Optional spec sections (`callbacks`, `data`, …) must be accepted and ignored
-by the contract runner; lifecycle behaviour is out of contract v1 scope.
+### Lifecycle
+
+`spec.callbacks` registers hooks. Shape:
+
+```json
+"callbacks": {
+  "<family>": { "<target>": "<event>" | ["<event>", ...] }
+}
+```
+
+A hook fires only when the event being fired is listed under its target.
+Families, targets, generated hook ids and execution order (the fixed queue
+of the TypeScript core):
+
+| #  | family             | target       | hook id            | fires when            |
+|----|--------------------|--------------|--------------------|-----------------------|
+| 1  | `onBeforeTransition` | event or `*` | `onBeforeTransition` | always             |
+| 2  | `onBefore`         | event or `*` | `onBefore<Event>`    | always              |
+| 3  | `onLeaveState`     | event list   | `onLeaveState`       | from ≠ to           |
+| 4  | `onLeave`          | state        | `onLeave<State>`     | from ≠ to, state = from |
+| 5  | `onTransition`     | event list   | `onTransition`       | always              |
+| 6  | — state change —   |              |                      | from ≠ to           |
+| 7  | `onEnterState`     | event list   | `onEnterState`       | from ≠ to           |
+| 8  | `onEnter`          | state        | `onEnter<State>`     | from ≠ to, state = to   |
+| 9  | `onState`          | state        | `on<State>`          | from ≠ to, state = to   |
+| 10 | `onAfterTransition`| event or `*` | `onAfterTransition`  | always              |
+| 11 | `onAfter`          | event or `*` | `onAfter<Event>`     | always              |
+| 12 | `on`               | event        | `on<Event>`          | always              |
+
+Hook ids camelize the target: event `open` → `onBeforeOpen`; state `closed`
+→ `onLeaveClosed`. Families 3, 5 and 7 are wildcards by nature: their target
+map lists the events they apply to (`"*"` matches any event, or an explicit
+list).
+
+**Init transition**: the machine's construction fires an implicit `init`
+transition (from a pseudo-state to `spec.init`). Hooks whose event lists do
+not include `init` never fire during construction — fixtures should list
+explicit events, and runners must reset their hook log after construction
+before asserting anything.
+
+Each hook receives the lifecycle context `{ event, from, to, transition }`
+(`event`/`transition` = the event being fired).
+
+**Halt**: when a hook returns the boolean `false`, the transition stops —
+subsequent hooks do not run and `fire` returns `false`. If the halt happens
+before the state-change step (6), the state is unchanged; after it, the
+state has already changed (parity with the TypeScript core). Hooks returning
+anything else (including `true`) let the transition continue.
 
 ## Fixture format
 
@@ -30,19 +90,39 @@ by the contract runner; lifecycle behaviour is out of contract v1 scope.
 
 ```json
 {
-  "name": "traffic-light",
-  "spec":   { "init": "...", "transitions": [ ... ] },
+  "name": "lifecycle-order",
+  "spec":   { "init": "...", "transitions": [...], "callbacks": {...}, "data": {...} },
   "expect": {
-    "initialState": "green",
-    "cases":   [ { "setup": ["warn"], "event": "panic", "to": "red" } ],
-    "invalid": [ { "setup": [], "event": "panic", "state": "green" } ]
+    "initialState": "closed",
+    "data": { "author": "fsm" },
+    "cases":   [ { "setup": [], "event": "open", "to": "opened" } ],
+    "invalid": [ { "setup": [], "event": "close", "state": "closed" } ],
+    "lifecycle": [
+      { "setup": [], "event": "open",
+        "order": ["onBeforeTransition", "onBeforeOpen", "onLeaveState",
+                   "onLeaveClosed", "onTransition", "onEnterState",
+                   "onEnterOpened", "onOpened", "onAfterTransition",
+                   "onAfterOpen", "onOpen"] }
+    ],
+    "halted": [
+      { "setup": [], "event": "open", "state": "closed",
+        "veto": "onBeforeOpen",
+        "notRun": ["onLeaveClosed", "onTransition", "onEnterOpened", "onOpen"] }
+    ]
   }
 }
 ```
 
-Each case runs on a **fresh machine**: fire every event in `setup` (all must
-succeed), then the asserted `event`, then check `state`. Invalid entries
-assert `can` is false, `fire` raises, and the state is unchanged.
+- `cases` / `invalid` / `lifecycle` / `halted` each run on a **fresh
+  machine**: fire every event in `setup` (all must succeed) first, then the
+  asserted `event`;
+- `lifecycle.order` lists the hook ids that must fire, in order. The runner
+  registers a logging hook for every id mentioned (across all lifecycle
+  entries of the fixture) and asserts the fired sequence equals `order`;
+- `halted` additionally makes the hook named by `veto` return `false`, then
+  asserts: `fire` returns `false`, the state equals `state`, and none of the
+  `notRun` hooks fired;
+- `data` asserts the key/value pairs are readable from the machine.
 
 ## How implementations consume this
 
@@ -52,11 +132,24 @@ assert `can` is false, `fire` raises, and the state is unchanged.
 3. Assert each expectation, using a fresh machine per case.
 
 The first reference implementation is `ts/` (`@ihelpee/fsm`); its contract
-runner lives at `ts/test/contract.test.ts`.
+runner lives at `ts/test/contract.test.ts`. The TypeScript core drives the
+lifecycle through instance methods (`onBeforeOpen` etc.), so its runner
+translates the `callbacks` JSON into methods. Other languages may implement
+`callbacks` natively.
+
+## Out of contract scope (v2)
+
+- **plugins** (history, visualize, guards-as-plugin): add-ons on top of the
+  machine, TypeScript-specific. The guards plugin's veto/observe semantics
+  are exactly the lifecycle halt mechanism, covered above;
+- **async hooks / pending transitions**: the TypeScript core supports
+  promise-returning observers; the contract is synchronous-only;
+- **conditional destinations** (`to` as a function) and **`observe()`**
+  (dynamic observer attachment): TypeScript API surface, not spec-driven.
 
 ## Adding a fixture
 
 - Keep machines small and single-purpose (≤ 8 transitions);
-- Name the file after the behaviour it proves (e.g. `guards.json`);
+- Name the file after the behaviour it proves (e.g. `lifecycle.json`);
 - Include at least one `invalid` entry per fixture;
 - Validate the fixture against the schema before committing.

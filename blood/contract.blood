@@ -1,0 +1,332 @@
+// contract — the contract v2 runner: reads every fixture in
+// spec/examples/ and asserts the expectations of contracts/README.md
+// (initial state, data, cases, invalid, lifecycle order, halt).
+
+namespace blood;
+
+/// One `cases`/`invalid` entry: fire every event in `setup`, then the
+/// asserted `event`.
+pub struct Case {
+    pub setup: Vec<str>
+    pub event: str
+    pub to: str
+    pub state: str
+}
+
+/// One `lifecycle` entry: the hook ids that must fire, in order.
+pub struct LifecycleCase {
+    pub setup: Vec<str>
+    pub event: str
+    pub order: Vec<str>
+}
+
+/// One `halted` entry: the hook named by `veto` returns `false`, then the
+/// state and the `notRun` hooks are asserted.
+pub struct HaltedCase {
+    pub setup: Vec<str>
+    pub event: str
+    pub state: str
+    pub veto: str
+    pub notRun: Vec<str>
+}
+
+/// The `expect` section of a fixture.
+pub struct Expect {
+    pub initial_state: str
+    pub data: Map<str, std.json.Value>
+    pub cases: Vec<Case>
+    pub invalid: Vec<Case>
+    pub lifecycle: Vec<LifecycleCase>
+    pub halted: Vec<HaltedCase>
+}
+
+/// A fixture: `name`, raw `spec` text and `expect`.
+pub struct Fixture {
+    pub name: str
+    pub spec_text: str
+    pub expect: Expect
+}
+
+/// Reads every fixture JSON in `dir` (sorted by name) and parses it.
+pub fn read_fixtures(dir: str) -> Vec<Fixture> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let out: Vec<Fixture> = []
+    let entries = std.sys.Fs.list(dir)?
+    let names: Vec<str> = []
+    for e in entries {
+        if e.name.ends_with(".json") { names.push(e.name.clone()) }
+    }
+    names.sort()
+    for name in names {
+        let text: str = std.sys.Fs.read_text(std.path.join(dir, name))?
+        out.push(parse_fixture(text)?)
+    }
+    out
+}
+
+/// Parses one fixture JSON into its `name`, raw `spec` text and `expect`.
+pub fn parse_fixture(text: str) -> Fixture fails { std.json.Bad, std.NotFound } {
+    let doc = std.json.decode<std.json.Value>(text)?
+    let name: str = need_str(doc.get("name")?)?
+    let spec_text: str = doc.get("spec")?.encode()
+    let expect = parse_expect(doc.get("expect")?)?
+    Fixture { name, spec_text, expect }
+}
+
+/// Parses the `expect` section of a fixture.
+pub fn parse_expect(doc: std.json.Value) -> Expect fails { std.json.Bad, std.NotFound } {
+    let initial_state: str = need_str(doc.get("initialState")?)?
+    let data: Map<str, std.json.Value> = Map.new()
+    let d = match doc.get_view("data") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    if d is .Object {
+        for key in json_keys(d) {
+            data.insert(key.clone(), d.get(key)?)
+        }
+    }
+    let cases: Vec<Case> = []
+    let case_arr = match doc.get_view("cases") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    if case_arr is .List {
+        for item in json_items(case_arr) {
+            cases.push(Case {
+                setup: parse_str_list(match item.get_view("setup") { .Some(v) => v.to_owned(), .None => std.json.Value.Null })?,
+                event: need_str(item.get("event")?)?,
+                to: str_or_empty(match item.get_view("to") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }),
+                state: str_or_empty(match item.get_view("state") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }),
+            })
+        }
+    }
+    let invalid: Vec<Case> = []
+    let invalid_arr = match doc.get_view("invalid") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    if invalid_arr is .List {
+        for item in json_items(invalid_arr) {
+            invalid.push(Case {
+                setup: parse_str_list(match item.get_view("setup") { .Some(v) => v.to_owned(), .None => std.json.Value.Null })?,
+                event: need_str(item.get("event")?)?,
+                to: str_or_empty(match item.get_view("to") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }),
+                state: str_or_empty(match item.get_view("state") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }),
+            })
+        }
+    }
+    let lifecycle: Vec<LifecycleCase> = []
+    let lifecycle_arr = match doc.get_view("lifecycle") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    if lifecycle_arr is .List {
+        for item in json_items(lifecycle_arr) {
+            lifecycle.push(LifecycleCase {
+                setup: parse_str_list(match item.get_view("setup") { .Some(v) => v.to_owned(), .None => std.json.Value.Null })?,
+                event: need_str(item.get("event")?)?,
+                order: parse_str_list(item.get("order")?)?,
+            })
+        }
+    }
+    let halted: Vec<HaltedCase> = []
+    let halted_arr = match doc.get_view("halted") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    if halted_arr is .List {
+        for item in json_items(halted_arr) {
+            halted.push(HaltedCase {
+                setup: parse_str_list(match item.get_view("setup") { .Some(v) => v.to_owned(), .None => std.json.Value.Null })?,
+                event: need_str(item.get("event")?)?,
+                state: str_or_empty(match item.get_view("state") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }),
+                veto: need_str(item.get("veto")?)?,
+                notRun: parse_str_list(item.get("notRun")?)?,
+            })
+        }
+    }
+    Expect { initial_state, data, cases, invalid, lifecycle, halted }
+}
+
+/// The string of a JSON value, or `""` when it is not a string.
+pub fn str_or_empty(v: std.json.Value) -> str {
+    if v.is_str() { v.as_str().unwrap_or("") } else { "" }
+}
+
+/// Parses a JSON array of strings.
+pub fn parse_str_list(v: std.json.Value) -> Vec<str> fails { std.json.Bad, std.NotFound } {
+    let out: Vec<str> = []
+    if v is .List { items, .. } {
+        for item in items.view_of() {
+            out.push(need_str(item.clone())?)
+        }
+    }
+    out
+}
+
+/// Collects every hook id a fixture's lifecycle/halted entries mention.
+pub fn all_hook_ids(fixture: Fixture) -> Vec<str> {
+    let ids: Vec<str> = []
+    for c in fixture.expect.lifecycle {
+        for id in c.order {
+            if !ids.contains(id) { ids.push(id.clone()) }
+        }
+    }
+    for c in fixture.expect.halted {
+        if !ids.contains(c.veto) { ids.push(c.veto.clone()) }
+        for id in c.notRun {
+            if !ids.contains(id) { ids.push(id.clone()) }
+        }
+    }
+    ids
+}
+
+/// Builds a machine from a fixture spec, registering a logging hook for
+/// every id the fixture's callbacks declare (with the family and events
+/// the callbacks JSON gives it) plus every id mentioned across the
+/// fixture's lifecycle/halted entries.
+pub fn machine_for(fixture: Fixture) -> Machine fails { ReservedName, std.json.Bad, std.NotFound } {
+    let spec = parse_spec(fixture.spec_text)?
+    let m = Machine.new(spec)?
+    for f in spec.families {
+        register_family(mut m, f)
+    }
+    for id in all_hook_ids(fixture) {
+        if !m.iter_any({ h => h.id == id }) {
+            m.register(family_of(id), id, ["*"], false)
+        }
+    }
+    let _ = m.boot()
+    m
+}
+
+/// Registers the logging hooks one callback family declares: the family
+/// key gives the queue position, the targets give the hook ids and the
+/// events give when each hook fires.
+priv fn register_family(mut m: Machine, f: FamilySpec) {
+    let base = family_base(f.name)
+    if base == 1 || base == 3 || base == 5 || base == 7 || base == 10 {
+        // fixed-id families: one hook, firing for the union of events
+        let events: Vec<str> = []
+        for e in f.entries {
+            if !events.contains(e.event) { events.push(e.event.clone()) }
+        }
+        m.register(base, f.name.clone(), events, false)
+        return
+    }
+    for e in f.entries {
+        if base == 2 || base == 11 || base == 12 {
+            // event families: id = prefix + Cap(event), fires for that event
+            let id = "${f.name}${cap(e.event)}"
+            m.register(base, id, [e.event.clone()], false)
+        } else if base == 9 {
+            // family 9 (onState): id = "on" + Cap(state)
+            let id = "on${cap(e.target)}"
+            m.register(base, id, [e.event.clone()], false)
+        } else {
+            // state families (4, 8): id = prefix + Cap(state)
+            let id = "${f.name}${cap(e.target)}"
+            m.register(base, id, [e.event.clone()], false)
+        }
+    }
+}
+
+/// The queue position of a callback family key (contracts/README.md).
+/// Family 9 (`onState`) registers `on<State>` hooks; family 12 (`on`)
+/// registers `on<Event>` hooks.
+priv fn family_base(name: str) -> u64 {
+    if name == "onBeforeTransition" { 1 }
+    else if name == "onBefore" { 2 }
+    else if name == "onLeaveState" { 3 }
+    else if name == "onLeave" { 4 }
+    else if name == "onTransition" { 5 }
+    else if name == "onEnterState" { 7 }
+    else if name == "onEnter" { 8 }
+    else if name == "onState" { 9 }
+    else if name == "onAfterTransition" { 10 }
+    else if name == "onAfter" { 11 }
+    else if name == "on" { 12 }
+    else { 0 }
+}
+
+/// Runs one fixture's `cases`: a fresh machine per case; fire every event
+/// in `setup` (all must succeed), then the asserted `event` moves the
+/// machine to `to`.
+pub fn run_cases(fixture: Fixture) -> bool fails { InvalidTransition, ReservedName, std.json.Bad, std.NotFound } {
+    for c in fixture.expect.cases {
+        let fresh = machine_for(fixture)?
+        for event in c.setup {
+            assert fresh.fire(event.clone())?
+        }
+        assert fresh.can(c.event)
+        assert fresh.fire(c.event)?
+        assert fresh.state == c.to
+    }
+    true
+}
+
+/// Runs one fixture's `invalid` entries: a fresh machine per entry; the
+/// event is not available and firing it raises, leaving the state equal
+/// to `state`.
+pub fn run_invalid(fixture: Fixture) -> bool fails { ReservedName, std.json.Bad, InvalidTransition, std.NotFound } {
+    for c in fixture.expect.invalid {
+        let fresh = machine_for(fixture)?
+        for event in c.setup {
+            assert fresh.fire(event.clone())?
+        }
+        assert !fresh.can(c.event)
+        assert fresh.cannot(c.event)
+        let raised = try { fresh.fire(c.event)?; false } catch { InvalidTransition { .. } => true }
+        assert raised
+        assert fresh.state == c.state
+    }
+    true
+}
+
+/// Runs one fixture's `lifecycle` entries: a fresh machine per entry with
+/// a logging hook for every id; the fired sequence equals `order`.
+pub fn run_lifecycle(fixture: Fixture) -> bool fails { InvalidTransition, ReservedName, std.json.Bad, std.NotFound } {
+    for c in fixture.expect.lifecycle {
+        let fresh = machine_for(fixture)?
+        fresh.fired = []
+        for event in c.setup {
+            assert fresh.fire(event.clone())?
+        }
+        fresh.fired = []
+        assert fresh.fire(c.event)?
+        assert fresh.fired == c.order
+    }
+    true
+}
+
+/// Runs one fixture's `halted` entries: a fresh machine per entry with
+/// the `veto` hook returning `false`; `fire` returns `false`, the state
+/// equals `state`, and none of the `notRun` hooks fired.
+pub fn run_halted(fixture: Fixture) -> bool fails { InvalidTransition, ReservedName, std.json.Bad, std.NotFound } {
+    for c in fixture.expect.halted {
+        let fresh = machine_for(fixture)?
+        for i in 0..fresh.hooks.len() {
+            if fresh.hooks[i].id == c.veto {
+                fresh.hooks[i].veto = true
+            }
+        }
+        fresh.fired = []
+        for event in c.setup {
+            assert fresh.fire(event.clone())?
+        }
+        fresh.fired = []
+        assert !fresh.fire(c.event)?
+        assert fresh.state == c.state
+        for id in c.notRun {
+            assert !fresh.fired.contains(id)
+        }
+    }
+    true
+}
+
+/// Finds a fixture by name.
+pub fn fixture_named(fixtures: Vec<Fixture>, name: str) -> Option<Fixture> {
+    for f in fixtures {
+        if f.name == name { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// Reads the fixtures and finds one by name.
+pub fn fixture(dir: str, name: str) -> Option<Fixture> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    fixture_named(read_fixtures(dir)?, name)
+}
+/// Reads the fixtures and finds one by name, failing the test when absent.
+pub fn fixture_or_fail(dir: str, name: str) -> Fixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.NotFound } {
+    let found = fixture(dir, name)?
+    if found.is_some() {
+        found.unwrap_or(Fixture { name: name.clone(), spec_text: "", expect: Expect { initial_state: "", data: Map.new(), cases: [], invalid: [], lifecycle: [], halted: [] } })
+    } else {
+        fail std.sys.IoError { path: name.clone(), kind: std.sys.IoKind.Invalid }
+    }
+}

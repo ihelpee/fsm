@@ -1,0 +1,110 @@
+// spec — reads a machine spec JSON (spec/machine.schema.json shape) into
+// the Blood `Spec` the engine consumes, plus the fixture format of
+// contracts/README.md.
+
+namespace blood;
+
+/// One target of a callback family: the target name and the events it
+/// applies to.
+pub struct FamilyEntry {
+    pub target: str
+    pub event: str
+}
+
+/// A callback family: `<family>: { <target>: "<event>" | ["<event>", ...] }`.
+pub struct FamilySpec {
+    pub name: str
+    pub entries: Vec<FamilyEntry>
+}
+
+/// A machine spec: `init`, `transitions`, `callbacks`, `data`.
+pub struct Spec {
+    pub init: str
+    pub transitions: Vec<SpecTransition>
+    pub families: Vec<FamilySpec>
+    pub data: Map<str, std.json.Value>
+}
+
+/// Parses a machine spec from its JSON text.
+pub fn parse_spec(text: str) -> Spec fails { std.json.Bad, std.NotFound } {
+    let doc = std.json.decode<std.json.Value>(text)?
+    let init: str = need_str(doc.get("init")?)?
+    let transitions = parse_transitions(doc)?
+    let families: Vec<FamilySpec> = []
+    let cbs = match doc.get_view("callbacks") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    if cbs is .Object {
+        for key in json_keys(cbs) {
+            let entries: Vec<FamilyEntry> = []
+            let targets = cbs.get(key)?
+            if targets is .Object {
+                for target in json_keys(targets) {
+                    let list = targets.get(target)?
+                    if list.is_str() {
+                        entries.push(FamilyEntry { target: target.clone(), event: list.as_str().unwrap_or("") })
+                    } else if list is .List {
+                        for item in json_items(list) {
+                            entries.push(FamilyEntry { target: target.clone(), event: item.as_str().unwrap_or("") })
+                        }
+                    }
+                }
+            }
+            families.push(FamilySpec { name: key.clone(), entries })
+        }
+    }
+    let data: Map<str, std.json.Value> = Map.new()
+    let d = match doc.get_view("data") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    if d is .Object {
+        for key in json_keys(d) {
+            data.insert(key.clone(), d.get(key)?)
+        }
+    }
+    Spec { init, transitions, families, data }
+}
+
+/// Parses the `transitions` array: each entry's `from` is a state name,
+/// a list of state names (one transition per state) or absent (the
+/// wildcard), and `to` is a state name or absent (the wildcard, a no-op).
+pub fn parse_transitions(doc: std.json.Value) -> Vec<SpecTransition> fails { std.json.Bad, std.NotFound } {
+    let out: Vec<SpecTransition> = []
+    let arr = match doc.get_view("transitions") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+    if arr is .List {
+        for item in json_items(arr) {
+            let name: str = item.get("name")?.as_str().unwrap_or("")
+            let to_v = match item.get_view("to") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+            let to: str = if to_v.is_str() { to_v.as_str().unwrap_or("*") } else { "*" }
+            let from_v = match item.get_view("from") { .Some(v) => v.to_owned(), .None => std.json.Value.Null }
+            if from_v.is_str() {
+                out.push(SpecTransition { name: name.clone(), from: from_v.as_str().unwrap_or("*"), to: to.clone() })
+            } else if from_v is .List {
+                for state in json_items(from_v) {
+                    out.push(SpecTransition { name: name.clone(), from: state.as_str().unwrap_or("*"), to: to.clone() })
+                }
+            } else {
+                out.push(SpecTransition { name, from: "*", to })
+            }
+        }
+    }
+    out
+}
+/// The string of a JSON value, failing `NotFound` when it is not a string.
+pub fn need_str(v: std.json.Value) -> str fails { std.NotFound } {
+    if v.is_str() { v.as_str().unwrap_or("") } else { fail std.NotFound {} }
+}
+
+/// The keys of a JSON object as an owned vector (empty for any other kind).
+pub fn json_keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } {
+        for k in keys.view_of() { out.push(k.clone()) }
+    }
+    out
+}
+
+/// The items of a JSON array as an owned vector (empty for any other kind).
+pub fn json_items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List { items, .. } {
+        for it in items.view_of() { out.push(it.clone()) }
+    }
+    out
+}

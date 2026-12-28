@@ -1,0 +1,224 @@
+name: Release
+
+# Fires on version tags (v0.2.0, v1.2.3, ...). Builds the downloadable
+# artifact of every language and attaches them all to one GitHub Release.
+#
+# Tests run on Docker (see ci.yml, one job per language); release binaries
+# are compiled on the native runners instead, because Docker cannot produce
+# macOS/Windows binaries.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  ts:
+    name: typescript — npm pack
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+      - run: npm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ts-npm-pack
+          path: ts/*.tgz
+
+  go:
+    name: go — ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goos: [linux, darwin, windows]
+        goarch: [amd64, arm64]
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - run: go test ./...
+      - name: build library zip (source distribution)
+        run: |
+          zip -r "../dist/fsm-go-src-${{ matrix.goos }}-${{ matrix.goarch }}.zip" . -x '../dist/*'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-src-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*.zip
+
+  rust:
+    name: rust — ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+      - run: cargo build --release
+      - name: package
+        shell: bash
+        run: |
+          mkdir -p ../dist
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            cp target/release/ihelpee_fsm.dll ../dist/ 2>/dev/null || true
+            zip -j "../dist/ihelpee-fsm-${{ matrix.target }}.zip" ../dist/*.dll ../dist/*.lib 2>/dev/null || true
+          else
+            tar czf "../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" -C target/release libihelpee_fsm.* 2>/dev/null || \
+            tar czf "../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" -C target/release . --exclude='*.d' *.a *.so *.dylib 2>/dev/null || true
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-${{ matrix.target }}
+          path: dist/ihelpee-fsm-*
+
+  python:
+    name: python — wheel + sdist
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest hatchling build
+      - run: pytest tests/ -q
+      - run: python -m build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: python/dist/*
+
+  ruby:
+    name: ruby — gem
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ruby
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: ruby -Ilib -Itest test/test_contract.rb && ruby -Ilib -Itest test/test_suite.rb
+      - run: gem build ihelpee-fsm.gemspec
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ruby-gem
+          path: ruby/*.gem
+
+  php:
+    name: php — source archive
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: php
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - run: composer install --no-interaction
+      - run: vendor/bin/phpunit
+      - run: php tests/run.php
+      - name: package source (Packagist-style dist)
+        run: |
+          cd ..
+          zip -r "dist/ihelpee-fsm-php.zip" php -x "php/vendor/*" "php/.phpunit.result.cache"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: php-dist
+          path: dist/ihelpee-fsm-php.zip
+
+  kotlin:
+    name: kotlin — jar
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kotlin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: gradle test
+      - run: gradle jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-jar
+          path: kotlin/build/libs/*.jar
+
+  swift:
+    name: swift — source (SPM consumes from the tag)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: verify the package builds from this tag
+        working-directory: swift
+        run: swift test
+      # Swift Package Manager consumes source directly from the git tag;
+      # there is no binary artifact to publish. The tag itself is the
+      # release for Swift consumers.
+
+  release:
+    name: GitHub Release
+    needs: [ts, go, rust, python, ruby, php, kotlin, swift]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: '*'
+          merge-multiple: true
+      - name: list artifacts
+        run: find dist -type f | sort
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "fsm ${GITHUB_REF_NAME}" \
+            --notes "Multi-language finite state machine release.
+
+          One specification, one semantics: the TypeScript core and ports in
+          Go, Rust, Python, Ruby, PHP, Kotlin and Swift, all passing the same
+          contract (contracts/README.md) and suite (contracts/SUITE.md).
+
+          | Asset | Ecosystem | Install |
+          |---|---|---|
+          | *.tgz | npm | \`npm install ./ihelpee-fsm-*.tgz\` |
+          | fsm-go-src-*.zip | Go | source distribution per platform |
+          | ihelpee-fsm-*.tar.gz / .zip | Rust | cargo consumes from the tag |
+          | *.whl / *.tar.gz | PyPI | \`pip install ihelpee_fsm-*.whl\` |
+          | *.gem | RubyGems | \`gem install ./ihelpee-fsm-*.gem\` |
+          | ihelpee-fsm-php.zip | Packagist | source dist |
+          | *.jar | Maven | consume from the tag |
+          | (source tag) | SwiftPM | SPM resolves the tag |"

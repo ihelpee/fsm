@@ -11,4 +11,4 @@ COPY contracts/ ./contracts/
 
 WORKDIR /repo/ruby
 
-CMD ["ruby", "-Ilib", "-Itest", "test/test_contract.rb"]
+CMD ["ruby", "-Ilib", "-Itest", "-e", "Dir['test/test_*.rb'].sort.each { |f| require File.expand_path(f) }"]

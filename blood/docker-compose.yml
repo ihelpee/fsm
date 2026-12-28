@@ -1,0 +1,8 @@
+# fsm — Blood (anomalyco/blood)
+# Run: docker compose -f blood/docker-compose.yml up --build --abort-on-container-exit
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: blood/Dockerfile
+    image: ihelpee/fsm-blood-test

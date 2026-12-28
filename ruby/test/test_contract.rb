@@ -4,7 +4,7 @@ require 'minitest/autorun'
 require 'json'
 require_relative '../lib/ihelpee_fsm'
 
-# Contract v1 runner: reads spec/examples/*.json and asserts the shared
+# Contract v2 runner: reads spec/examples/*.json and asserts the shared
 # behaviour documented in contracts/README.md.
 
 EXAMPLES_DIR = File.join(__dir__, '..', '..', 'spec', 'examples')
@@ -16,6 +16,16 @@ def load_fixtures
   raise 'no fixtures found' if fixtures.empty?
 
   fixtures
+end
+
+def all_hook_ids(fixture)
+  ids = []
+  (fixture['expect']['lifecycle'] || []).each { |c| ids.concat(c['order']) }
+  (fixture['expect']['halted'] || []).each do |c|
+    ids << c['veto']
+    ids.concat(c['notRun'])
+  end
+  ids.uniq.sort
 end
 
 class TestContract < Minitest::Test
@@ -34,11 +44,22 @@ class TestContract < Minitest::Test
   end
 
   FIXTURES.each do |name, fixture|
+    expect = fixture['expect']
+
     define_method("test_#{name}_initial_state") do
-      assert_equal fixture['expect']['initialState'], build(fixture).state
+      assert_equal expect['initialState'], build(fixture).state
     end
 
-    fixture['expect']['cases'].each_with_index do |case_, i|
+    if expect['data']
+      define_method("test_#{name}_data") do
+        machine = build(fixture)
+        expect['data'].each do |key, value|
+          assert_equal value, machine.data[key], "#{name}: data[#{key}]"
+        end
+      end
+    end
+
+    expect['cases'].each_with_index do |case_, i|
       define_method("test_#{name}_case_#{i}") do
         machine = setup_machine(fixture, case_['setup'])
         assert machine.can?(case_['event']), "can(#{case_['event']}) is false"
@@ -47,13 +68,54 @@ class TestContract < Minitest::Test
       end
     end
 
-    fixture['expect']['invalid'].each_with_index do |case_, i|
+    expect['invalid'].each_with_index do |case_, i|
       define_method("test_#{name}_invalid_#{i}") do
         machine = setup_machine(fixture, case_['setup'])
         assert_raises(IhelpeeFsm::InvalidTransition) { machine.fire(case_['event']) }
         assert_equal case_['state'], machine.state
         if case_['event'] == 'nonexistent'
           assert machine.cannot?(case_['event'])
+        end
+      end
+    end
+
+    lifecycle = expect['lifecycle'] || []
+    halted = expect['halted'] || []
+    if !lifecycle.empty? || !halted.empty?
+      ids = all_hook_ids(fixture)
+
+      lifecycle.each_with_index do |case_, i|
+        define_method("test_#{name}_lifecycle_#{i}") do
+          machine = build(fixture)
+          fired = []
+          ids.each do |hook_id|
+            machine.observe(hook_id, ->(_ctx) { fired << hook_id })
+          end
+          case_['setup'].each { |event| assert machine.fire(event) }
+          fired.clear
+          assert machine.fire(case_['event'])
+          assert_equal case_['order'], fired, "#{name} lifecycle #{i}: hook order"
+        end
+      end
+
+      halted.each_with_index do |case_, i|
+        define_method("test_#{name}_halted_#{i}") do
+          machine = build(fixture)
+          fired = []
+          veto = case_['veto']
+          ids.each do |hook_id|
+            machine.observe(hook_id, lambda { |_ctx|
+              fired << hook_id
+              false if hook_id == veto
+            })
+          end
+          case_['setup'].each { |event| assert machine.fire(event) }
+          fired.clear
+          assert_equal false, machine.fire(case_['event']), "#{name} halted #{i}: fire returned true"
+          assert_equal case_['state'], machine.state
+          case_['notRun'].each do |hook_id|
+            refute_includes fired, hook_id, "#{name} halted #{i}: #{hook_id} ran despite veto"
+          end
         end
       end
     end

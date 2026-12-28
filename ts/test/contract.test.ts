@@ -3,9 +3,13 @@ import { join } from 'path';
 import StateMachine from '../src/index';
 
 /**
- * Contract runner: every fixture in spec/examples/ must pass the same
- * behaviour for every implementation. Contract v1 is documented in
+ * Contract runner v2: every fixture in spec/examples/ must pass the same
+ * behaviour for every implementation. Contract v2 is documented in
  * contracts/README.md.
+ *
+ * The TypeScript core drives the lifecycle through instance methods
+ * (onBeforeOpen etc.), so this runner translates the spec's `callbacks`
+ * JSON into methods.
  */
 
 interface Transition {
@@ -21,15 +25,32 @@ interface Case {
   state?: string;
 }
 
+interface LifecycleCase extends Case {
+  order: string[];
+}
+
+interface HaltedCase extends Case {
+  veto: string;
+  notRun: string[];
+}
+
 interface Expect {
   initialState: string;
+  data?: Record<string, unknown>;
   cases: Case[];
   invalid: Case[];
+  lifecycle?: LifecycleCase[];
+  halted?: HaltedCase[];
 }
 
 interface Fixture {
   name: string;
-  spec: { init: string; transitions: Transition[] };
+  spec: {
+    init: string;
+    transitions: Transition[];
+    callbacks?: Record<string, Record<string, string | string[]>>;
+    data?: Record<string, unknown>;
+  };
   expect: Expect;
 }
 
@@ -38,14 +59,123 @@ const fixtures: Fixture[] = readdirSync(examplesDir)
   .filter((f) => f.endsWith('.json'))
   .map((f) => JSON.parse(readFileSync(join(examplesDir, f), 'utf-8')));
 
-function buildMachine(spec: Fixture['spec']) {
-  return new StateMachine({
-    init: spec.init,
-    transitions: spec.transitions.map((t) => ({ name: t.name, from: t.from, to: t.to })),
-  }) as any;
+/** camelizes a target: event 'open' -> 'Open', state 'closed' -> 'Closed" */
+function cap(target: string): string {
+  return target.charAt(0).toUpperCase() + target.slice(1);
 }
 
-describe('fsm contract v1', () => {
+/**
+ * Translates the callbacks JSON into TS-core methods.
+ * Returns { methods, hookIds } where hookIds is every hook id the fixture
+ * registers (used by the lifecycle runner to attach loggers).
+ */
+function callbacksToMethods(
+  callbacks: Record<string, Record<string, string | string[]>> | undefined,
+): { methods: Record<string, (...args: any[]) => any>; hookIds: Set<string> } {
+  const methods: Record<string, (...args: any[]) => any> = {};
+  const hookIds = new Set<string>();
+  if (!callbacks) return { methods, hookIds };
+
+  const eventsOf = (targets: Record<string, string | string[]>): Set<string> => {
+    const events = new Set<string>();
+    for (const list of Object.values(targets)) {
+      (Array.isArray(list) ? list : [list]).forEach((e) => events.add(e));
+    }
+    return events;
+  };
+
+  for (const [family, targets] of Object.entries(callbacks)) {
+    const events = eventsOf(targets);
+    for (const event of events) {
+      switch (family) {
+        case 'onBeforeTransition':
+          if (targets['*'] || events.has(event)) {
+            hookIds.add('onBeforeTransition');
+            methods.onBeforeTransition ??= () => undefined;
+          }
+          break;
+        case 'onBefore':
+          // onBefore targets are events (onBefore[transition])
+          hookIds.add(`onBefore${cap(event)}`);
+          methods[`onBefore${cap(event)}`] ??= () => undefined;
+          break;
+        case 'onLeaveState':
+          hookIds.add('onLeaveState');
+          methods.onLeaveState ??= () => undefined;
+          break;
+        case 'onLeave':
+          // onLeave targets are states: onLeave[from]
+          for (const state of Object.keys(targets)) {
+            if (state === '*') continue;
+            hookIds.add(`onLeave${cap(state)}`);
+            methods[`onLeave${cap(state)}`] ??= () => undefined;
+          }
+          break;
+        case 'onTransition':
+          hookIds.add('onTransition');
+          methods.onTransition ??= () => undefined;
+          break;
+        case 'onEnterState':
+          hookIds.add('onEnterState');
+          methods.onEnterState ??= () => undefined;
+          break;
+        case 'onEnter':
+          for (const state of Object.keys(targets)) {
+            if (state === '*') continue;
+            hookIds.add(`onEnter${cap(state)}`);
+            methods[`onEnter${cap(state)}`] ??= () => undefined;
+          }
+          break;
+        case 'onState':
+          for (const state of Object.keys(targets)) {
+            if (state === '*') continue;
+            hookIds.add(`on${cap(state)}`);
+            methods[`on${cap(state)}`] ??= () => undefined;
+          }
+          break;
+        case 'onAfterTransition':
+          hookIds.add('onAfterTransition');
+          methods.onAfterTransition ??= () => undefined;
+          break;
+        case 'onAfter':
+          hookIds.add(`onAfter${cap(event)}`);
+          methods[`onAfter${cap(event)}`] ??= () => undefined;
+          break;
+        case 'on':
+          hookIds.add(`on${cap(event)}`);
+          methods[`on${cap(event)}`] ??= () => undefined;
+          break;
+      }
+    }
+  }
+  return { methods, hookIds };
+}
+
+function buildMachine(
+  spec: Fixture['spec'],
+  overrides: Record<string, (...args: any[]) => any> = {},
+): any {
+  const { methods } = callbacksToMethods(spec.callbacks);
+  return new (StateMachine as any)({
+    init: spec.init,
+    transitions: spec.transitions.map((t) => ({ name: t.name, from: t.from, to: t.to })),
+    ...(spec.data ? { data: spec.data } : {}),
+    methods: { ...methods, ...overrides },
+  });
+}
+
+/** Collects every hook id a fixture's lifecycle/halted entries mention. */
+function allHookIds(fixture: Fixture): Set<string> {
+  const ids = new Set<string>(callbacksToMethods(fixture.spec.callbacks).hookIds);
+  (fixture.expect.lifecycle ?? []).forEach((c) => c.order.forEach((id) => ids.add(id)));
+  (fixture.expect.halted ?? []).forEach((c) => {
+    ids.add(c.veto);
+    c.notRun.forEach((id) => ids.add(id));
+  });
+  return ids;
+}
+
+describe('fsm contract v2', () => {
   test('there are fixtures to run', () => {
     expect(fixtures.length).toBeGreaterThan(0);
   });
@@ -57,14 +187,23 @@ describe('fsm contract v1', () => {
         expect(fsm.state).toBe(fixture.expect.initialState);
       });
 
+      if (fixture.expect.data) {
+        test('data is readable', () => {
+          const fsm = buildMachine(fixture.spec);
+          for (const [key, value] of Object.entries(fixture.expect.data)) {
+            expect(fsm[key]).toEqual(value);
+          }
+        });
+      }
+
       fixture.expect.cases.forEach((c, i) => {
         test(`case ${i}: ${c.setup.join(' → ')} + ${c.event} → ${c.to}`, () => {
           const fsm = buildMachine(fixture.spec);
           c.setup.forEach((event) => {
-            expect((fsm as any)[event]()).toBe(true);
+            expect(fsm[event]()).toBe(true);
           });
           expect(fsm.can(c.event)).toBe(true);
-          expect((fsm as any)[c.event]()).toBe(true);
+          expect(fsm[c.event]()).toBe(true);
           expect(fsm.state).toBe(c.to);
         });
       });
@@ -73,16 +212,71 @@ describe('fsm contract v1', () => {
         test(`invalid ${i}: ${c.setup.join(' → ')} + ${c.event} rejected`, () => {
           const fsm = buildMachine(fixture.spec);
           c.setup.forEach((event) => {
-            expect((fsm as any)[event]()).toBe(true);
+            expect(fsm[event]()).toBe(true);
           });
-          // can() is false for unavailable events; the event method throws
-          // (onInvalidTransition) and must leave the state unchanged
           expect(fsm.can(c.event)).toBe(false);
           expect(fsm.cannot(c.event)).toBe(true);
-          expect(() => (fsm as any)[c.event]()).toThrow();
+          expect(() => fsm[c.event]()).toThrow();
           expect(fsm.state).toBe(c.state);
         });
       });
+
+      const lifecycle = fixture.expect.lifecycle ?? [];
+      const halted = fixture.expect.halted ?? [];
+      if (lifecycle.length > 0 || halted.length > 0) {
+        const hookIds = [...allHookIds(fixture)];
+
+        lifecycle.forEach((c, i) => {
+          test(`lifecycle ${i}: ${c.setup.join(' → ')} + ${c.event} order`, () => {
+            const fired: string[] = [];
+            const loggers: Record<string, (...args: any[]) => any> = {};
+            hookIds.forEach((id) => {
+              loggers[id] = () => {
+                fired.push(id);
+              };
+            });
+            const fsm = buildMachine(fixture.spec, loggers);
+            // construction fires the implicit init transition; reset the log
+            fired.length = 0;
+            c.setup.forEach((event) => {
+              expect(fsm[event]()).toBe(true);
+            });
+            fired.length = 0;
+            expect(fsm[c.event]()).toBe(true);
+            expect(fired).toEqual(c.order);
+          });
+        });
+
+        halted.forEach((c, i) => {
+          test(`halted ${i}: veto at ${c.veto}`, () => {
+            const fired: string[] = [];
+            const loggers: Record<string, (...args: any[]) => any> = {};
+            hookIds.forEach((id) => {
+              if (id === c.veto) {
+                loggers[id] = () => {
+                  fired.push(id);
+                  return false;
+                };
+              } else {
+                loggers[id] = () => {
+                  fired.push(id);
+                };
+              }
+            });
+            const fsm = buildMachine(fixture.spec, loggers);
+            fired.length = 0;
+            c.setup.forEach((event) => {
+              expect(fsm[event]()).toBe(true);
+            });
+            fired.length = 0;
+            expect(fsm[c.event]()).toBe(false);
+            expect(fsm.state).toBe(c.state);
+            c.notRun.forEach((id) => {
+              expect(fired).not.toContain(id);
+            });
+          });
+        });
+      }
     });
   });
 });

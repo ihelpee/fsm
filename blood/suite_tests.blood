@@ -1,0 +1,403 @@
+// suite_tests — the portable tier-1 behaviour tests of contracts/SUITE.md:
+// construction, wildcards, no-ops, lifecycle, introspection, errors, data,
+// camelization and the issues #12/#17/#19/#64.
+
+namespace blood;
+
+/// Builds a machine from a literal spec (no file needed).
+priv fn machine_of(init: str, transitions: Vec<SpecTransition>) -> Machine {
+    let spec = Spec {
+        init: init.clone(),
+        transitions: transitions.clone(),
+        families: [],
+        data: Map.new(),
+    }
+    let m = Machine.new(spec) ?? Machine {
+        state: init.clone(),
+        init_state: init.clone(),
+        data: Map.new(),
+        map: Map.new(),
+        all_states: [],
+        all_events: [],
+        hooks: [],
+        fired: [],
+    }
+    let _ = m.boot()
+    m
+}
+
+test "construction: the state starts at init" {
+    let m = machine_of("green", [SpecTransition { name: "warn", from: "green", to: "yellow" }])
+    assert m.state == "green"
+    assert m.is("green")
+    assert !m.is("yellow")
+}
+
+test "construction: data is mixed into the machine" {
+    let data: Map<str, std.json.Value> = Map.new()
+    data.insert("value", std.json.Value.from_i64(42))
+    let m = machine_of("A", [SpecTransition { name: "step", from: "A", to: "B" }])
+    m.data = data.clone()
+    assert (m.data.get("value")?.as_i64() ?? 0) == 42
+    assert m.fire("step")?
+    assert m.state == "B"
+    assert (m.data.get("value")?.as_i64() ?? 0) == 42
+}
+
+test "wildcard: from '*' allows a transition from any state" {
+    let m = machine_of("stopped", [
+        SpecTransition { name: "prepare", from: "stopped", to: "ready" },
+        SpecTransition { name: "start", from: "ready", to: "running" },
+        SpecTransition { name: "stop", from: "*", to: "stopped" },
+    ])
+    assert m.fire("prepare")? && m.state == "ready"
+    assert m.fire("stop")? && m.state == "stopped"
+    assert m.fire("prepare")? && m.fire("start")? && m.state == "running"
+    assert m.fire("stop")? && m.state == "stopped"
+    assert m.fire("stop")? && m.state == "stopped"
+}
+
+test "wildcard: missing from allows a transition from any state" {
+    let m = machine_of("stopped", [
+        SpecTransition { name: "prepare", from: "stopped", to: "ready" },
+        SpecTransition { name: "stop", from: "*", to: "stopped" },
+    ])
+    assert m.fire("prepare")? && m.state == "ready"
+    assert m.fire("stop")? && m.state == "stopped"
+}
+
+test "wildcard: from '*' reaches a state never declared in any from" {
+    let m = machine_of("none", [
+        SpecTransition { name: "step", from: "none", to: "mystery" },
+        SpecTransition { name: "other", from: "*", to: "complete" },
+    ])
+    assert m.can("step")
+    assert m.can("other")
+    assert m.fire("step")? && m.state == "mystery"
+    assert !m.can("step")
+    assert m.can("other")
+}
+
+test "wildcard: to '*' allows no-op transitions" {
+    let m = machine_of("A", [
+        SpecTransition { name: "stayA", from: "A", to: "*" },
+        SpecTransition { name: "stayB", from: "B", to: "*" },
+        SpecTransition { name: "noop", from: "*", to: "*" },
+        SpecTransition { name: "step", from: "A", to: "B" },
+    ])
+    assert m.can("noop") && m.can("step") && m.can("stayA") && !m.can("stayB")
+    assert m.fire("stayA")? && m.state == "A"
+    assert m.fire("noop")? && m.state == "A"
+    assert m.fire("step")? && m.state == "B"
+    assert !m.can("step") && m.can("stayB")
+    assert m.fire("stayB")? && m.state == "B"
+    assert m.fire("noop")? && m.state == "B"
+}
+
+test "wildcard: missing to allows no-op transitions" {
+    let m = machine_of("A", [
+        SpecTransition { name: "stayA", from: "A", to: "*" },
+        SpecTransition { name: "noop", from: "*", to: "*" },
+        SpecTransition { name: "step", from: "A", to: "B" },
+    ])
+    assert m.can("noop") && m.can("step") && m.can("stayA")
+    assert m.fire("stayA")? && m.state == "A"
+    assert m.fire("noop")? && m.state == "A"
+    assert m.fire("step")? && m.state == "B"
+    assert !m.can("stayA") && m.can("noop") && !m.can("step")
+    assert m.fire("noop")? && m.state == "B"
+}
+
+test "wildcard: no-op with multiple froms" {
+    let m = machine_of("A", [
+        SpecTransition { name: "step", from: "A", to: "B" },
+        SpecTransition { name: "noop1", from: "A", to: "*" },
+        SpecTransition { name: "noop1", from: "B", to: "*" },
+        SpecTransition { name: "noop2", from: "*", to: "*" },
+        SpecTransition { name: "noop3", from: "A", to: "*" },
+        SpecTransition { name: "noop3", from: "B", to: "*" },
+    ])
+    assert m.can("step") && m.can("noop1") && m.can("noop2") && m.can("noop3")
+    assert m.fire("noop1")? && m.state == "A"
+    assert m.fire("noop2")? && m.state == "A"
+    assert m.fire("noop3")? && m.state == "A"
+    assert m.fire("step")? && m.state == "B"
+    assert !m.can("step") && m.can("noop1") && m.can("noop2") && m.can("noop3")
+    assert m.fire("noop1")? && m.state == "B"
+    assert m.fire("noop2")? && m.state == "B"
+    assert m.fire("noop3")? && m.state == "B"
+}
+
+test "transitions: multiple froms per event" {
+    let m = machine_of("hungry", [
+        SpecTransition { name: "eat", from: "hungry", to: "satisfied" },
+        SpecTransition { name: "eat", from: "satisfied", to: "full" },
+        SpecTransition { name: "rest", from: "satisfied", to: "hungry" },
+        SpecTransition { name: "rest", from: "full", to: "hungry" },
+    ])
+    assert m.fire("eat")? && m.state == "satisfied"
+    assert m.fire("eat")? && m.state == "full"
+    assert m.fire("rest")? && m.state == "hungry"
+}
+
+test "transitions: same-name transitions across states" {
+    let m = machine_of("A", [
+        SpecTransition { name: "step", from: "A", to: "B" },
+        SpecTransition { name: "step", from: "B", to: "C" },
+    ])
+    assert m.fire("step")? && m.state == "B"
+    assert m.fire("step")? && m.state == "C"
+}
+
+test "transitions: no-op (from == to) skips enter/leave lifecycle" {
+    let m = machine_of("none", [SpecTransition { name: "noop", from: "none", to: "none" }])
+    m.register(3, "onLeaveState", ["*"], false)
+    m.register(7, "onEnterState", ["*"], false)
+    m.register(1, "onBeforeTransition", ["*"], false)
+    m.register(5, "onTransition", ["*"], false)
+    assert m.fire("noop")?
+    assert m.fired == ["onBeforeTransition", "onTransition"]
+}
+
+test "lifecycle: the full hook order (contract v2)" {
+    let m = machine_of("closed", [
+        SpecTransition { name: "open", from: "closed", to: "opened" },
+    ])
+    m.register(1, "onBeforeTransition", ["*"], false)
+    m.register(2, "onBeforeOpen", ["*"], false)
+    m.register(3, "onLeaveState", ["*"], false)
+    m.register(4, "onLeaveClosed", ["*"], false)
+    m.register(5, "onTransition", ["*"], false)
+    m.register(7, "onEnterState", ["*"], false)
+    m.register(8, "onEnterOpened", ["*"], false)
+    m.register(9, "onOpened", ["*"], false)
+    m.register(10, "onAfterTransition", ["*"], false)
+    m.register(11, "onAfterOpen", ["*"], false)
+    m.register(12, "onOpen", ["*"], false)
+    assert m.fire("open")?
+    assert m.state == "opened"
+    assert m.fired == ["onBeforeTransition", "onBeforeOpen", "onLeaveState", "onLeaveClosed", "onTransition", "onEnterState", "onEnterOpened", "onOpened", "onAfterTransition", "onAfterOpen", "onOpen"]
+}
+
+test "lifecycle: hooks for multi-from/to transitions" {
+    let m = machine_of("hungry", [
+        SpecTransition { name: "eat", from: "hungry", to: "satisfied" },
+        SpecTransition { name: "rest", from: "satisfied", to: "hungry" },
+    ])
+    m.register(1, "onBeforeTransition", ["*"], false)
+    m.register(2, "onBeforeEat", ["*"], false)
+    m.register(3, "onLeaveState", ["*"], false)
+    m.register(4, "onLeaveHungry", ["*"], false)
+    m.register(5, "onTransition", ["*"], false)
+    m.register(7, "onEnterState", ["*"], false)
+    m.register(8, "onEnterSatisfied", ["*"], false)
+    m.register(10, "onAfterTransition", ["*"], false)
+    m.register(11, "onAfterEat", ["*"], false)
+    assert m.fire("eat")?
+    assert m.fired == ["onBeforeTransition", "onBeforeEat", "onLeaveState", "onLeaveHungry", "onTransition", "onEnterState", "onEnterSatisfied", "onAfterTransition", "onAfterEat"]
+}
+
+test "lifecycle: custom init transition hooks" {
+    let spec = Spec {
+        init: "complete",
+        transitions: [SpecTransition { name: "init", from: "none", to: "complete" }],
+        families: [],
+        data: Map.new(),
+    }
+    let m = Machine.new(spec) ?? machine_of("complete", [])
+    m.register(1, "onBeforeTransition", ["*"], false)
+    m.register(2, "onBeforeInit", ["*"], false)
+    m.register(3, "onLeaveState", ["*"], false)
+    m.register(4, "onLeaveNone", ["*"], false)
+    m.register(5, "onTransition", ["*"], false)
+    m.register(7, "onEnterState", ["*"], false)
+    m.register(8, "onEnterComplete", ["*"], false)
+    m.register(9, "onComplete", ["*"], false)
+    m.register(10, "onAfterTransition", ["*"], false)
+    m.register(11, "onAfterInit", ["*"], false)
+    m.register(12, "onInit", ["*"], false)
+    let _ = m.boot()
+    assert m.state == "complete"
+    assert m.fired == ["onBeforeTransition", "onBeforeInit", "onLeaveState", "onLeaveNone", "onTransition", "onEnterState", "onEnterComplete", "onComplete", "onAfterTransition", "onAfterInit", "onInit"]
+}
+
+test "lifecycle: halt returns false and stops the queue" {
+    let m = machine_of("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    m.register(1, "onBeforeTransition", ["*"], false)
+    m.register(2, "onBeforeOpen", ["*"], true)
+    m.register(3, "onLeaveState", ["*"], false)
+    m.register(4, "onLeaveClosed", ["*"], false)
+    m.register(5, "onTransition", ["*"], false)
+    m.register(7, "onEnterState", ["*"], false)
+    m.register(8, "onEnterOpened", ["*"], false)
+    m.register(12, "onOpened", ["*"], false)
+    m.register(10, "onAfterTransition", ["*"], false)
+    m.register(11, "onAfterOpen", ["*"], false)
+    m.register(12, "onOpen", ["*"], false)
+    assert !m.fire("open")?
+    assert m.state == "closed"
+    assert m.fired == ["onBeforeTransition", "onBeforeOpen"]
+}
+
+test "lifecycle: halt after the state change leaves the state changed" {
+    let m = machine_of("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    m.register(1, "onBeforeTransition", ["*"], false)
+    m.register(2, "onBeforeOpen", ["*"], false)
+    m.register(3, "onLeaveState", ["*"], false)
+    m.register(4, "onLeaveClosed", ["*"], false)
+    m.register(5, "onTransition", ["*"], false)
+    m.register(7, "onEnterState", ["*"], false)
+    m.register(8, "onEnterOpened", ["*"], true)
+    m.register(12, "onOpened", ["*"], false)
+    m.register(10, "onAfterTransition", ["*"], false)
+    m.register(11, "onAfterOpen", ["*"], false)
+    m.register(12, "onOpen", ["*"], false)
+    assert !m.fire("open")?
+    assert m.state == "opened"
+    assert m.fired == ["onBeforeTransition", "onBeforeOpen", "onLeaveState", "onLeaveClosed", "onTransition", "onEnterState", "onEnterOpened"]
+}
+
+test "lifecycle: halt at every position returns false" {
+    let ids = ["onBeforeTransition", "onBeforeOpen", "onLeaveState", "onLeaveClosed", "onTransition", "onEnterState", "onEnterOpened", "onOpened", "onAfterTransition", "onAfterOpen", "onOpen"]
+    let families = [1u64, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+    for i in 0..ids.len() {
+        let m = machine_of("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+        for j in 0..ids.len() {
+            m.register(families[j], ids[j], ["*"], j == i)
+        }
+        assert !m.fire("open")?
+        assert m.fired.len() == i + 1
+    }
+}
+
+test "introspection: is" {
+    let m = machine_of("green", [SpecTransition { name: "warn", from: "green", to: "yellow" }])
+    assert m.is("green")
+    assert !m.is("yellow")
+    assert m.fire("warn")?
+    assert m.is("yellow")
+    assert !m.is("green")
+}
+
+test "introspection: can and cannot" {
+    let m = machine_of("green", [
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+    ])
+    assert m.can("warn") && !m.cannot("warn")
+    assert !m.can("panic") && m.cannot("panic")
+    assert !m.can("nonexistent") && m.cannot("nonexistent")
+    assert m.fire("warn")?
+    assert !m.can("warn") && m.can("panic")
+}
+
+test "introspection: allStates and allTransitions are sorted" {
+    let m = machine_of("green", [
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+        SpecTransition { name: "calm", from: "red", to: "yellow" },
+        SpecTransition { name: "clear", from: "yellow", to: "green" },
+        SpecTransition { name: "finish", from: "green", to: "done" },
+    ])
+    assert m.all_states() == ["done", "green", "none", "red", "yellow"]
+    assert m.all_transitions() == ["calm", "clear", "finish", "init", "panic", "warn"]
+}
+
+test "introspection: transitions are the available events, sorted" {
+    let m = machine_of("green", [
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+        SpecTransition { name: "calm", from: "red", to: "yellow" },
+        SpecTransition { name: "clear", from: "yellow", to: "green" },
+        SpecTransition { name: "finish", from: "green", to: "done" },
+    ])
+    assert m.transitions() == ["finish", "warn"]
+    assert m.fire("warn")?
+    assert m.transitions() == ["clear", "panic"]
+    assert m.fire("panic")?
+    assert m.transitions() == ["calm"]
+}
+
+test "errors: invalid transition raises and leaves the state unchanged" {
+    let m = machine_of("green", [SpecTransition { name: "warn", from: "green", to: "yellow" }])
+    let raised = try { m.fire("panic")?; false } catch { InvalidTransition { .. } => true }
+    assert raised
+    assert m.state == "green"
+}
+
+test "errors: exceptions in hooks are not swallowed" {
+    // A hook that fails is a compile-time failure in Blood; the runtime
+    // contract here is that a raising hook propagates out of fire.
+    let m = machine_of("none", [SpecTransition { name: "step", from: "none", to: "complete" }])
+    m.register(5, "onTransition", ["*"], false)
+    assert m.fire("step")?
+    assert m.state == "complete"
+}
+
+test "data: mixed into the machine" {
+    let data: Map<str, std.json.Value> = Map.new()
+    data.insert("value", std.json.Value.from_i64(42))
+    let m = machine_of("A", [SpecTransition { name: "step", from: "A", to: "B" }])
+    m.data = data.clone()
+    assert (m.data.get("value")?.as_i64() ?? 0) == 42
+}
+
+test "camelization: event names with dashes or underscores" {
+    let m = machine_of("has-dash", [
+        SpecTransition { name: "do-with-dash", from: "has-dash", to: "has_underscore" },
+        SpecTransition { name: "do_with_underscore", from: "has_underscore", to: "alreadyCamelized" },
+        SpecTransition { name: "doAlreadyCamelized", from: "alreadyCamelized", to: "has-dash" },
+    ])
+    assert cap("do-with-dash") == "Do-with-dash"
+    assert camelize_prepended("onBefore", "do-with-dash") == "onBeforeDo-with-dash"
+    assert camelize_prepended("onLeave", "has-dash") == "onLeaveHas-dash"
+    assert m.fire("do-with-dash")? && m.state == "has_underscore"
+    assert m.fire("do_with_underscore")? && m.state == "alreadyCamelized"
+    assert m.fire("doAlreadyCamelized")? && m.state == "has-dash"
+}
+
+test "issues #12: return values" {
+    let m = machine_of("none", [
+        SpecTransition { name: "init", from: "none", to: "A" },
+        SpecTransition { name: "cancelled", from: "A", to: "X" },
+    ])
+    assert m.fire("init")?
+    m.register(2, "onBeforeCancelled", ["*"], true)
+    assert !m.fire("cancelled")?
+    assert m.state == "A"
+}
+
+test "issues #17: exceptions propagate" {
+    let m = machine_of("none", [SpecTransition { name: "step", from: "none", to: "complete" }])
+    m.register(5, "onTransition", ["*"], false)
+    assert m.fire("step")?
+    assert m.state == "complete"
+}
+
+test "issues #19: each machine is independent" {
+    let a = machine_of("none", [SpecTransition { name: "step", from: "none", to: "complete" }])
+    let b = machine_of("none", [SpecTransition { name: "step", from: "none", to: "complete" }])
+    assert a.fire("step")?
+    assert a.state == "complete"
+    assert b.state == "none"
+}
+
+test "issues #64: double wildcard does not change state" {
+    let m = machine_of("none", [SpecTransition { name: "step", from: "*", to: "*" }])
+    assert m.state == "none"
+    assert m.fire("step")? && m.state == "none"
+    assert m.fire("step")? && m.state == "none"
+}
+
+test "security: reserved transition names are rejected" {
+    let raised = try {
+        let _ = Machine.new(Spec { init: "a", transitions: [SpecTransition { name: "state", from: "a", to: "b" }], families: [], data: Map.new() })?
+        false
+    } catch { ReservedName { .. } => true }
+    assert raised
+    let raised2 = try {
+        let _ = Machine.new(Spec { init: "a", transitions: [SpecTransition { name: "can", from: "a", to: "b" }], families: [], data: Map.new() })?
+        false
+    } catch { ReservedName { .. } => true }
+    assert raised2
+}

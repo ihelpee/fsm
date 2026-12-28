@@ -5,11 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 )
 
-// Contract v1 runner: reads spec/examples/*.json and asserts the shared
+// Contract v2 runner: reads spec/examples/*.json and asserts the shared
 // behaviour documented in contracts/README.md.
 
 type transition struct {
@@ -19,8 +20,10 @@ type transition struct {
 }
 
 type fixtureSpec struct {
-	Init        string       `json:"init"`
-	Transitions []transition `json:"transitions"`
+	Init        string                            `json:"init"`
+	Transitions []transition                      `json:"transitions"`
+	Callbacks   map[string]map[string]interface{} `json:"callbacks"`
+	Data        map[string]interface{}            `json:"data"`
 }
 
 type contractCase struct {
@@ -30,10 +33,24 @@ type contractCase struct {
 	State string   `json:"state"`
 }
 
+type lifecycleCase struct {
+	contractCase
+	Order []string `json:"order"`
+}
+
+type haltedCase struct {
+	contractCase
+	Veto   string   `json:"veto"`
+	NotRun []string `json:"notRun"`
+}
+
 type fixtureExpect struct {
-	InitialState string         `json:"initialState"`
-	Cases        []contractCase `json:"cases"`
-	Invalid      []contractCase `json:"invalid"`
+	InitialState string                 `json:"initialState"`
+	Data         map[string]interface{} `json:"data"`
+	Cases        []contractCase         `json:"cases"`
+	Invalid      []contractCase         `json:"invalid"`
+	Lifecycle    []lifecycleCase        `json:"lifecycle"`
+	Halted       []haltedCase           `json:"halted"`
 }
 
 type fixture struct {
@@ -70,18 +87,22 @@ func loadFixtures(t *testing.T) []fixture {
 	return out
 }
 
+func toSpec(f fixture) Spec {
+	transitions := make([]Transition, 0, len(f.Spec.Transitions))
+	for _, tr := range f.Spec.Transitions {
+		transitions = append(transitions, Transition{Name: tr.Name, From: tr.From, To: tr.To})
+	}
+	return Spec{
+		Init:        f.Spec.Init,
+		Transitions: transitions,
+		Callbacks:   f.Spec.Callbacks,
+		Data:        f.Spec.Data,
+	}
+}
+
 func build(t *testing.T, f fixture) *Machine {
 	t.Helper()
-	m, err := New(Spec{
-		Init: f.Spec.Init,
-		Transitions: func() []Transition {
-			out := make([]Transition, 0, len(f.Spec.Transitions))
-			for _, tr := range f.Spec.Transitions {
-				out = append(out, Transition{Name: tr.Name, From: tr.From, To: tr.To})
-			}
-			return out
-		}(),
-	})
+	m, err := New(toSpec(f))
 	if err != nil {
 		t.Fatalf("build machine: %v", err)
 	}
@@ -91,10 +112,34 @@ func build(t *testing.T, f fixture) *Machine {
 func setup(t *testing.T, m *Machine, events []string) {
 	t.Helper()
 	for _, ev := range events {
-		if ok, err := m.Fire(ev); err != nil || !ok {
+		ok, err := m.Fire(ev)
+		if err != nil || !ok {
 			t.Fatalf("setup event %q: ok=%v err=%v", ev, ok, err)
 		}
 	}
+}
+
+// allHookIDs collects every hook id referenced by the fixture's lifecycle
+// and halted entries.
+func allHookIDs(f fixture) []string {
+	set := map[string]bool{}
+	for _, c := range f.Expect.Lifecycle {
+		for _, id := range c.Order {
+			set[id] = true
+		}
+	}
+	for _, c := range f.Expect.Halted {
+		set[c.Veto] = true
+		for _, id := range c.NotRun {
+			set[id] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func TestContract(t *testing.T) {
@@ -108,6 +153,18 @@ func TestContract(t *testing.T) {
 				t.Fatalf("initial state = %q, want %q", m.State(), f.Expect.InitialState)
 			}
 		})
+
+		if f.Expect.Data != nil {
+			t.Run(f.Name+"/data", func(t *testing.T) {
+				m := build(t, f)
+				got := m.Data()
+				for k, want := range f.Expect.Data {
+					if !reflect.DeepEqual(got[k], want) {
+						t.Fatalf("data[%q] = %v, want %v", k, got[k], want)
+					}
+				}
+			})
+		}
 
 		for i, c := range f.Expect.Cases {
 			c := c
@@ -131,8 +188,6 @@ func TestContract(t *testing.T) {
 			t.Run(f.Name+"/invalid_"+itoa(i), func(t *testing.T) {
 				m := build(t, f)
 				setup(t, m, c.Setup)
-				// unknown event: can() is false; known event from another
-				// state: can() may be true but Fire must fail without moving
 				_, err := m.Fire(c.Event)
 				if err == nil {
 					t.Fatalf("fire(%q) succeeded, want error", c.Event)
@@ -147,6 +202,75 @@ func TestContract(t *testing.T) {
 					t.Fatalf("can(%q) = true for unknown event", c.Event)
 				}
 			})
+		}
+
+		if len(f.Expect.Lifecycle) > 0 || len(f.Expect.Halted) > 0 {
+			ids := allHookIDs(f)
+
+			for i, c := range f.Expect.Lifecycle {
+				c := c
+				t.Run(f.Name+"/lifecycle_"+itoa(i), func(t *testing.T) {
+					m := build(t, f)
+					var fired []string
+					for _, id := range ids {
+						id := id
+						m.Observe(id, func(lc Lifecycle) interface{} {
+							fired = append(fired, id)
+							return nil
+						})
+					}
+					setup(t, m, c.Setup)
+					fired = nil
+					ok, err := m.Fire(c.Event)
+					if err != nil || !ok {
+						t.Fatalf("fire(%q): ok=%v err=%v", c.Event, ok, err)
+					}
+					if !reflect.DeepEqual(fired, c.Order) {
+						t.Fatalf("hook order = %v, want %v", fired, c.Order)
+					}
+				})
+			}
+
+			for i, c := range f.Expect.Halted {
+				c := c
+				t.Run(f.Name+"/halted_"+itoa(i), func(t *testing.T) {
+					m := build(t, f)
+					var fired []string
+					for _, id := range ids {
+						id := id
+						if id == c.Veto {
+							m.Observe(id, func(lc Lifecycle) interface{} {
+								fired = append(fired, id)
+								return false
+							})
+						} else {
+							m.Observe(id, func(lc Lifecycle) interface{} {
+								fired = append(fired, id)
+								return nil
+							})
+						}
+					}
+					setup(t, m, c.Setup)
+					fired = nil
+					ok, err := m.Fire(c.Event)
+					if err != nil {
+						t.Fatalf("fire(%q): err=%v", c.Event, err)
+					}
+					if ok {
+						t.Fatalf("fire(%q) = true, want false (halted)", c.Event)
+					}
+					if m.State() != c.State {
+						t.Fatalf("state = %q, want %q", m.State(), c.State)
+					}
+					for _, id := range c.NotRun {
+						for _, f := range fired {
+							if f == id {
+								t.Fatalf("hook %q ran despite veto at %q", id, c.Veto)
+							}
+						}
+					}
+				})
+			}
 		}
 	}
 }
@@ -165,13 +289,8 @@ func TestTransitionsSorted(t *testing.T) {
 	}
 	got := m.Transitions()
 	want := []string{"alpha", "mid", "zeta"}
-	if len(got) != len(want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("transitions = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("transitions = %v, want %v", got, want)
-		}
 	}
 }
 
@@ -197,5 +316,3 @@ func itoa(i int) string {
 	}
 	return string(b[pos:])
 }
-
-var _ = sort.Strings

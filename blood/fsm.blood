@@ -1,0 +1,278 @@
+// fsm — the core state machine engine for the fsm contract v2
+// (contracts/README.md): state/is/can/cannot/fire/transitions/allStates/
+// allTransitions, data, and the 12-slot lifecycle queue with halt.
+
+namespace blood;
+
+/// The failure `fire` raises when no mapping exists for the event:
+/// the state must not change.
+pub struct InvalidTransition {
+    pub event: str
+    pub from: str
+}
+
+/// The failure the constructor raises on a reserved event name.
+pub struct ReservedName {
+    pub event: str
+}
+
+/// A spec transition: `from` and `to` are state names or `"*"`.
+pub struct SpecTransition {
+    pub name: str
+    pub from: str
+    pub to: str
+}
+
+/// One registered hook: its family (the queue position, 1–12 of the
+/// contracts/README.md table), its id (logged), the events it applies to
+/// (`"*"` matches any) and whether it vetoes (returns `false`, halting
+/// the transition). Family 6 is the state change itself, not a hook.
+pub struct HookSlot {
+    pub family: u64
+    pub id: str
+    pub events: Vec<str>
+    pub veto: bool
+}
+
+/// A callback family: `<family>: { <target>: "<event>" | ["<event>", ...] }`.
+pub struct Family {
+    pub name: str
+    pub entries: Map<str, Vec<str>>
+}
+
+/// The machine: spec-driven state, per-event mapping resolution and the
+/// lifecycle queue of contracts/README.md.
+pub struct Machine {
+    pub state: str
+    pub init_state: str
+    pub data: Map<str, std.json.Value>
+    pub map: Map<str, Map<str, str>>
+    pub all_states: Vec<str>
+    pub all_events: Vec<str>
+    pub hooks: Vec<HookSlot>
+    pub fired: Vec<str>
+}
+
+/// Builds the machine from a spec: registers every state and event,
+/// resolves the `from`/`to` mappings (state-specific wins, then the
+/// wildcard `*`), and fires the implicit `init` transition (from the
+/// pseudo-state `none` to `spec.init`).
+pub fn Machine.new(spec: Spec) -> Machine fails { ReservedName } {
+    let map: Map<str, Map<str, str>> = Map.new()
+    let all_states: Vec<str> = []
+    let all_events: Vec<str> = []
+    for t in spec.transitions {
+        if !all_events.contains(t.name) {
+            if is_reserved(t.name) { fail ReservedName { event: t.name.clone() } }
+            all_events.push(t.name.clone())
+        }
+        if t.from != "*" && !all_states.contains(t.from) { all_states.push(t.from.clone()) }
+        if t.to != "*" && !all_states.contains(t.to) { all_states.push(t.to.clone()) }
+        if !map.contains(t.from) { map.insert(t.from.clone(), Map.new()) }
+        let inner: Map<str, str> = map.get_cloned(t.from) ?? Map.new()
+        inner.insert(t.name.clone(), t.to.clone())
+        map.insert(t.from.clone(), inner)
+    }
+    if !all_states.contains(spec.init) { all_states.push(spec.init.clone()) }
+    all_states.push("none")
+    all_states.sort()
+    // The implicit init transition: from the pseudo-state to spec.init.
+    if !all_events.contains("init") { all_events.push("init") }
+    all_events.sort()
+    if !map.contains("none") { map.insert("none", Map.new()) }
+    let none_inner: Map<str, str> = map.get_cloned("none") ?? Map.new()
+    if !none_inner.contains("init") {
+        none_inner.insert("init", spec.init.clone())
+        map.insert("none", none_inner)
+    }
+    let m = Machine {
+        state: "none",
+        init_state: spec.init.clone(),
+        data: spec.data.clone(),
+        map,
+        all_states,
+        all_events,
+        hooks: [],
+        fired: [],
+    }
+    m
+}
+
+/// Fires the implicit `init` transition (from the pseudo-state `none` to
+/// the init state), running the lifecycle hooks whose event list
+/// includes `init`. Callers register their hooks before booting, so the
+/// init hooks are logged; runners reset the log after booting (the
+/// contract's "reset their hook log after construction").
+pub fn Machine.boot(mut m: Machine) -> bool {
+    let from: str = "none"
+    let to: str = m.init_state.clone()
+    let q = build_queue(m, "init", from, to)
+    run_queue(mut m, q, to)
+}
+
+/// Registers a hook by id: its family (the queue position), the events
+/// it applies to (`"*"` matches any) and whether it vetoes (returns
+/// `false`, halting the transition).
+pub fn Machine.register(mut m: Machine, family: u64, id: str, events: Vec<str>, veto: bool) {
+    m.hooks.push(HookSlot { family, id: id.clone(), events: events.clone(), veto })
+}
+
+/// True when any registered hook has the given id.
+pub fn Machine.iter_any(m: Machine, pred: (HookSlot) -> bool) -> bool {
+    for h in m.hooks {
+        if pred(h) { return true }
+    }
+    false
+}
+
+/// True when the current state equals `target`.
+pub fn Machine.is(m: Machine, target: str) -> bool { m.state == target }
+
+/// True when `event` is available from the current state: the
+/// state-specific mapping wins, otherwise the wildcard `*` mapping.
+/// Unknown events are never available (parity with the TypeScript core,
+/// whose `can` resolves through the same per-state lookup as `fire`).
+pub fn Machine.can(m: Machine, event: str) -> bool {
+    resolve_to(m, event).is_some()
+}
+
+/// The negation of `can`.
+pub fn Machine.cannot(m: Machine, event: str) -> bool { !m.can(event) }
+
+/// Runs the lifecycle and moves to the destination, returning `true`, or
+/// returns `false` when a hook halts the transition. The state change is
+/// queue slot 6: a halt before it leaves the state unchanged, a halt
+/// after it leaves the state already changed (parity with the TypeScript
+/// core). Raises `InvalidTransition` and leaves the state unchanged when
+/// no mapping exists.
+pub fn Machine.fire(mut m: Machine, event: str) -> bool fails { InvalidTransition } {
+    let to: str = resolve_to(m, event) ?? fail InvalidTransition { event: event.clone(), from: m.state.clone() }
+    let from: str = m.state.clone()
+    let q = build_queue(m, event, from, to)
+    run_queue(mut m, q, to)
+}
+
+/// Resolves the event's destination: the state-specific mapping wins,
+/// then the wildcard. `.None` when no mapping exists.
+pub fn resolve_to(m: Machine, event: str) -> Option<str> {
+    if m.map.contains(m.state) {
+        let inner: Map<str, str> = m.map.get_cloned(m.state) ?? Map.new()
+        if inner.contains(event) {
+            let to: str = inner.get_cloned(event) ?? ""
+            return .Some(if to == "*" { m.state.clone() } else { to })
+        }
+    }
+    if m.map.contains("*") {
+        let inner: Map<str, str> = m.map.get_cloned("*") ?? Map.new()
+        if inner.contains(event) {
+            let to: str = inner.get_cloned(event) ?? ""
+            return .Some(if to == "*" { m.state.clone() } else { to })
+        }
+    }
+    .None
+}
+
+/// The events available from the current state (state-specific plus
+/// wildcard), sorted.
+pub fn Machine.transitions(m: Machine) -> Vec<str> {
+    let out: Vec<str> = []
+    if m.map.contains(m.state) {
+        let inner: Map<str, str> = m.map.get_cloned(m.state) ?? Map.new()
+        for k in inner.keys_view() { out.push(k.clone()) }
+    }
+    if m.map.contains("*") {
+        let inner: Map<str, str> = m.map.get_cloned("*") ?? Map.new()
+        for k in inner.keys_view() { if !out.contains(k) { out.push(k.clone()) } }
+    }
+    out.sort()
+    out
+}
+
+/// Every state declared, sorted.
+pub fn Machine.all_states(m: Machine) -> Vec<str> { m.all_states.clone() }
+
+/// Every event declared, sorted.
+pub fn Machine.all_transitions(m: Machine) -> Vec<str> { m.all_events.clone() }
+
+/// Builds the fixed 12-slot lifecycle queue for an event, in the order
+/// of contracts/README.md: the registered hooks of each family that the
+/// event applies to, with the state-change marker (family 6) between
+/// slots 5 and 7 when the state changes.
+pub fn build_queue(m: Machine, event: str, from: str, to: str) -> Vec<HookSlot> {
+    let changed = from != to
+    let q: Vec<HookSlot> = []
+    for family in 1..13 {
+        if family == 6 {
+            if changed { q.push(HookSlot { family: 6, id: "", events: [], veto: false }) }
+            continue
+        }
+        if !changed && (family == 3 || family == 4 || family == 7 || family == 8 || family == 9) { continue }
+        for slot in m.hooks {
+            if slot.family != family { continue }
+            if !slot.events.contains("*") && !slot.events.contains(event) { continue }
+            q.push(HookSlot { family: slot.family, id: slot.id.clone(), events: slot.events.clone(), veto: slot.veto })
+        }
+    }
+    q
+}
+
+/// Runs the queue: the family-6 slot performs the state change; every
+/// other slot logs its id and, when it vetoes, halts the transition.
+/// Returns `false` when halted, `true` otherwise.
+pub fn run_queue(mut m: Machine, q: Vec<HookSlot>, to: str) -> bool {
+    for slot in q {
+        if slot.family == 6 {
+            m.state = to.clone()
+            continue
+        }
+        m.fired.push(slot.id.clone())
+        if slot.veto { return false }
+    }
+    true
+}
+
+/// Camelizes a target: event `open` -> `Open`, state `closed` -> `Closed`.
+pub fn cap(target: str) -> str {
+    if target.is_empty() { "" }
+    else {
+        let head: str = std.text.ascii_upper_str(target[0..1].clone())
+        let out: str = head
+        out.push(target[1..])
+        out
+    }
+}
+
+/// Camelizes a target and prepends a prefix: event `open` with prefix
+/// `onBefore` -> `onBeforeOpen`.
+pub fn camelize_prepended(prefix: str, target: str) -> str {
+    "${prefix}${cap(target)}"
+}
+
+/// True when `name` would overwrite an instance member: reserved event
+/// names are rejected up front (the TS core's RESERVED_NAMES, minus the
+/// JavaScript prototype members).
+pub fn is_reserved(name: str) -> bool {
+    name == "state" || name == "is" || name == "can" || name == "cannot"
+        || name == "transitions" || name == "allTransitions" || name == "allStates"
+        || name == "onInvalidTransition" || name == "onPendingTransition"
+        || name == "constructor" || name == "prototype" || name == "toString"
+        || name == "valueOf" || name == "hasOwnProperty"
+}
+/// The queue position of a hook id (the contracts/README.md table):
+/// `onBeforeTransition` 1, `onBefore<Event>` 2, `onLeaveState` 3,
+/// `onLeave<State>` 4, `onTransition` 5, (state change 6),
+/// `onEnterState` 7, `onEnter<State>` 8, `on<State>` 9,
+/// `onAfterTransition` 10, `onAfter<Event>` 11, `on<Event>` 12.
+pub fn family_of(id: str) -> u64 {
+    if id == "onBeforeTransition" { 1 }
+    else if id.starts_with("onBefore") { 2 }
+    else if id == "onLeaveState" { 3 }
+    else if id.starts_with("onLeave") { 4 }
+    else if id == "onTransition" { 5 }
+    else if id == "onEnterState" { 7 }
+    else if id.starts_with("onEnter") { 8 }
+    else if id.starts_with("onState") { 9 }
+    else if id == "onAfterTransition" { 10 }
+    else if id.starts_with("onAfter") { 11 }
+    else { 12 }
+}

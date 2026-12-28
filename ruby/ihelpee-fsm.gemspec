@@ -7,6 +7,11 @@ Gem::Specification.new do |spec|
   spec.version = IhelpeeFsm::VERSION
   spec.authors = ['Alex Gotardi']
   spec.email = ['alexgotardi@gmail.com']
+  spec.metadata = {
+    'homepage_uri' => 'https://github.com/ihelpee/fsm',
+    'source_code_uri' => 'https://github.com/ihelpee/fsm',
+    'github_user' => 'alexgotardi'
+  }
 
   spec.summary = 'Ruby implementation of the fsm state machine'
   spec.description = <<~DESC

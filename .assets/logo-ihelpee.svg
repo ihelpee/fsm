@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Monograma cursivo ihelpee">
+  <g fill="none" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#CDD1D8" d="M13 24c-4 8.9-5.6 17.2-.7 20.4 4.1 2.7 8.7-.2 13.4-5.4"/>
+    <path stroke="#C48347" d="M24 54c1.1-13.7 1.8-32.7 6.5-43.3C32 7.1 35.1 5.6 37.2 8c4.1 4.9-1.4 18.2-7.5 26l-4.1 5.2c5.9-8.1 11.7-13.2 14.9-10 3.8 3.8-.6 13.7 1.2 18.5 1.9 5.2 9 5.2 15.2-2.2"/>
+  </g>
+  <circle fill="#F3CB64" cx="15" cy="13" r="4.1"/>
+</svg>

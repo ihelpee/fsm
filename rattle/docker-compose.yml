@@ -1,0 +1,12 @@
+# fsm — Rattle (anthropics/rattle)
+# Run: docker compose -f rattle/docker-compose.yml up --build --abort-on-container-exit
+#
+# The image is linux/amd64 (the prebuilt compiler is x86-64); on arm64
+# hosts Docker emulates it, which is slow but functional.
+services:
+  test:
+    build:
+      context: ..
+      dockerfile: rattle/Dockerfile
+    platform: linux/amd64
+    image: ihelpee/fsm-rattle-test
