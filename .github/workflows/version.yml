@@ -144,6 +144,16 @@ jobs:
           EOF
 
           git add -A
+          # nothing to commit means the bump is already in main (e.g. a
+          # previous release PR merged but its tag step failed); create the
+          # tag directly instead of opening an empty PR.
+          if git diff --cached --quiet; then
+            echo "manifests already at ${VERSION} on main; tagging directly"
+            git tag -a "${TAG}" -m "fsm ${TAG}"
+            git push origin "${TAG}"
+            echo "pushed ${TAG} — the Release workflow takes it from here"
+            exit 0
+          fi
           git commit -m "chore(release): ${TAG}"
           git push origin "$branch"
 
