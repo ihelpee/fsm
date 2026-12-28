@@ -28,8 +28,12 @@ jobs:
   version:
     name: bump version
     runs-on: ubuntu-latest
-    # never recurse on our own release commits
-    if: "!startsWith(github.event.head_commit.message, 'chore(release)')"
+    # never recurse on our own release commits (the merge commit message
+    # starts with "Merge pull request", so check the pushed commit subject
+    # too — the tag job below handles those)
+    if: >-
+      !startsWith(github.event.head_commit.message, 'chore(release)') &&
+      !contains(github.event.head_commit.message, 'chore(release):')
     steps:
       - uses: actions/checkout@v4
         with:
@@ -158,9 +162,11 @@ jobs:
 
   tag:
     name: tag the release
-    # runs when a chore(release) commit lands on main (the release PR merge)
-    if: startsWith(github.event.head_commit.message, 'chore(release)')
-    needs: []
+    # runs when a chore(release) commit lands on main. The merge commit of
+    # a release PR has the message "Merge pull request #N ...\n\nchore(release): vX.Y.Z",
+    # so match the release commit anywhere in the message, not just at the
+    # start.
+    if: contains(github.event.head_commit.message, 'chore(release):')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -171,8 +177,8 @@ jobs:
         run: |
           set -euo pipefail
           msg="${{ github.event.head_commit.message }}"
-          # message looks like: chore(release): v0.3.0
-          tag=$(echo "$msg" | sed -n 's/^chore(release): \(v[0-9.]*\)$/\1/p')
+          # find the chore(release): vX.Y.Z line anywhere in the message
+          tag=$(echo "$msg" | sed -n 's/.*chore(release): \(v[0-9.]*\).*/\1/p' | head -1)
           if [ -z "$tag" ]; then
             echo "release commit without a parseable tag; nothing to do"
             exit 0
