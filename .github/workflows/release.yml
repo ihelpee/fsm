@@ -73,6 +73,7 @@ jobs:
     name: rust — ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -81,6 +82,11 @@ jobs:
             target: aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+    # The macOS hosted runner queue is congested and jobs can sit for
+    # 15+ minutes before being cancelled. Rust consumers compile from
+    # source (cargo/crates.io or the git tag), so a missing prebuilt
+    # dylib must never hold back the whole release.
+    continue-on-error: true
     defaults:
       run:
         working-directory: rust
