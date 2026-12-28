@@ -167,9 +167,18 @@ impl Machine {
     /// during construction; the contract requires runners to reset their
     /// hook log after construction anyway.
     pub fn from_spec(spec: &Json) -> Result<Machine, String> {
-        let init = match spec.get("init").and_then(|v| v.as_str()) {
-            Some(s) if !s.is_empty() => s.to_string(),
-            _ => return Err("fsm: spec.init must be a non-empty string".to_string()),
+        // TS parity: a missing `init` uses the pseudo-state "none" as the
+        // initial state (the TS core defaults to it); an explicit empty
+        // init is an error.
+        let init = match spec.get("init") {
+            None => PSEUDO_INIT.to_string(),
+            Some(Json::Str(s)) if !s.is_empty() => s.to_string(),
+            Some(Json::Str(_)) => {
+                return Err("fsm: spec.init must be a non-empty string".to_string())
+            }
+            Some(_) => {
+                return Err("fsm: spec.init must be a string".to_string())
+            }
         };
 
         let machine = Machine {
@@ -198,11 +207,18 @@ impl Machine {
                 None => return Err("fsm: transition without a name".to_string()),
             };
             let (froms, dest) = parse_transition(item, &name)?;
+            // TS parity: every :from state is registered at construction
+            // time (except the wildcard marker itself), and so is every
+            // concrete :to state; a wildcard destination is resolved per
+            // fire.
+            if dest != WILDCARD {
+                machine.add_state(&dest);
+            }
             for from in froms.iter() {
                 if from != WILDCARD {
                     machine.add_state(from);
                 }
-                if dest == WILDCARD {
+                if from == WILDCARD {
                     machine
                         .wildcard
                         .borrow_mut()
@@ -215,9 +231,6 @@ impl Machine {
                         .or_insert_with(HashMap::new)
                         .insert(name.clone(), dest.clone());
                 }
-            }
-            if dest != WILDCARD {
-                machine.add_state(&dest);
             }
             let mut declared = machine.transitions.borrow_mut();
             if !declared.contains(&name) {

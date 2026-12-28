@@ -632,7 +632,7 @@ fn suite_construction(stats: &mut Stats) {
         stats,
         "suite/construction allStates",
         &m.all_states().join(","),
-        "A,B,C",
+        "A,B,C,none",
     );
     eq_str(
         stats,
@@ -823,7 +823,7 @@ fn suite_transitions(stats: &mut Stats) {
         stats,
         "suite/multi-from allStates",
         &m.all_states().join(","),
-        "green,red,yellow",
+        "green,none,red,yellow",
     );
     eq_str(
         stats,
@@ -1177,7 +1177,7 @@ fn suite_introspection(stats: &mut Stats) {
         stats,
         "suite/introspection allStates",
         &m.all_states().join(","),
-        "green,red,yellow",
+        "green,none,red,yellow",
     );
     eq_str(
         stats,
@@ -1196,7 +1196,7 @@ fn suite_introspection(stats: &mut Stats) {
         stats,
         "suite/introspection transitions2",
         &m.transitions().join(","),
-        "calm,clear,panic",
+        "clear,panic",
     );
 }
 

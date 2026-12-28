@@ -23,4 +23,4 @@ RUN rattle-run --build-only --release -o run_tests rattle
 # CMD runs the contract fixtures + the portable tier-1 suite, then verifies
 # that hook exceptions propagate: the child mode (`--hook-panic`) must abort
 # with a non-zero exit code and the panic message on stderr.
-CMD ["bash", "-c", "./run_tests spec/examples && ./run_tests spec/examples --hook-panic > /dev/null 2> /tmp/panic.err; code=$?; if [ $code -eq 0 ]; then echo 'FAIL: hook-panic child did not abort'; exit 1; fi; grep -q 'hook boom' /tmp/panic.err || { echo 'FAIL: hook-panic child lost the panic message'; exit 1; }; echo 'hook exception propagated OK'"]
+CMD ["bash", "-c", "./run_tests spec/examples; code=$?; if [ $code -ne 0 ]; then exit $code; fi; ./run_tests spec/examples --hook-panic > /dev/null 2> /tmp/panic.err; code=$?; if [ $code -eq 0 ]; then echo 'FAIL: hook-panic child did not abort'; exit 1; fi; grep -q 'hook boom' /tmp/panic.err || { echo 'FAIL: hook-panic child lost the panic message'; exit 1; }; echo 'hook exception propagated OK'"]
