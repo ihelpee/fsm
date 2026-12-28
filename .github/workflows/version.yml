@@ -1,0 +1,141 @@
+name: Version
+
+# Automatic versioning from conventional commits.
+#
+# On every push to main, inspects the commits since the last v* tag:
+#   - any "BREAKING CHANGE" or "type!:" commit  -> major bump
+#   - any "feat:" commit                        -> minor bump
+#   - any "fix:" / "perf:" commit               -> patch bump
+#   - nothing releasable                        -> no-op
+#
+# When a bump is due, it updates every language manifest to the same
+# version (the monorepo releases in lockstep — see the Releases section
+# of README.md), commits as "chore(release): vX.Y.Z", tags, and pushes.
+# The tag push then triggers the Release workflow.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    name: bump version
+    runs-on: ubuntu-latest
+    # never recurse on our own release commits
+    if: "!startsWith(github.event.head_commit.message, 'chore(release)')"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: compute next version
+        id: ver
+        run: |
+          set -euo pipefail
+          last=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          if [ -z "$last" ]; then
+            echo "no previous tag; starting at v0.1.0" >&2
+            last="v0.0.0"
+          fi
+          echo "last tag: $last"
+
+          commits=$(git log "${last}..HEAD" --pretty=format:'%s%n%b' 2>/dev/null || git log HEAD --pretty=format:'%s%n%b')
+
+          bump="none"
+          if echo "$commits" | grep -qE 'BREAKING CHANGE|^[a-z]+(\(.*\))?!:'; then
+            bump="major"
+          elif echo "$commits" | grep -qE '^feat(\(.*\))?:'; then
+            bump="minor"
+          elif echo "$commits" | grep -qE '^(fix|perf)(\(.*\))?:'; then
+            bump="patch"
+          fi
+
+          if [ "$bump" = "none" ]; then
+            echo "no conventional-commit bump found; nothing to release"
+            echo "bump=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          IFS=. read -r major minor patch <<< "${last#v}"
+          case "$bump" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          next="v${major}.${minor}.${patch}"
+          echo "next: $next ($bump)"
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+          echo "version=${major}.${minor}.${patch}" >> "$GITHUB_OUTPUT"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+
+      - name: bump all manifests
+        if: steps.ver.outputs.bump != 'none'
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          # TypeScript: package.json + version.ts (single source of truth test locks them)
+          python3 - "$VERSION" <<'EOF'
+          import json, re, sys
+          v = sys.argv[1]
+
+          p = 'ts/package.json'
+          d = json.load(open(p))
+          d['version'] = v
+          json.dump(d, open(p, 'w'), indent=2, ensure_ascii=False)
+          open(p, 'a').write('\n')
+
+          p = 'ts/src/version.ts'
+          s = open(p).read()
+          s = re.sub(r"VERSION = '[^']+'", f"VERSION = '{v}'", s)
+          open(p, 'w').write(s)
+
+          # Rust
+          p = 'rust/Cargo.toml'
+          s = open(p).read()
+          s = re.sub(r'^version = "[^"]+"', f'version = "{v}"', s, flags=re.M)
+          open(p, 'w').write(s)
+
+          # Python: pyproject + __init__
+          p = 'python/pyproject.toml'
+          s = open(p).read()
+          s = re.sub(r'^version = "[^"]+"', f'version = "{v}"', s, flags=re.M)
+          open(p, 'w').write(s)
+
+          p = 'python/ihelpee_fsm/__init__.py'
+          s = open(p).read()
+          s = re.sub(r'__version__ = "[^"]+"', f'__version__ = "{v}"', s)
+          open(p, 'w').write(s)
+
+          # Ruby: version.rb (gemspec reads it)
+          p = 'ruby/lib/ihelpee_fsm/version.rb'
+          s = open(p).read()
+          s = re.sub(r"VERSION = '[^']+'", f"VERSION = '{v}'", s)
+          open(p, 'w').write(s)
+
+          # Kotlin
+          p = 'kotlin/build.gradle.kts'
+          s = open(p).read()
+          s = re.sub(r'^version = "[^"]+"', f'version = "{v}"', s, flags=re.M)
+          open(p, 'w').write(s)
+
+          print(f"bumped to {v}")
+          EOF
+
+      - name: commit, tag and push
+        if: steps.ver.outputs.bump != 'none'
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(release): ${TAG}"
+          git tag -a "$TAG" -m "fsm ${TAG}"
+          git push origin main "$TAG"
+          echo "released ${TAG} — the Release workflow takes it from here"

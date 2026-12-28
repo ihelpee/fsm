@@ -235,3 +235,97 @@ jobs:
           | ihelpee-fsm-php.zip | Packagist | source dist |
           | *.jar | Maven | consume from the tag |
           | (source tag) | SwiftPM | SPM resolves the tag |"
+
+  # ---- Registry publication ----
+  # Each job is gated on its credential secret existing; until the secret
+  # is configured the job is skipped, and the release itself is unaffected.
+  # Set up the secrets in repo Settings > Secrets and variables > Actions:
+  #   NPM_TOKEN        — npm automation token (js org: publish access)
+  #   PYPI_API_TOKEN   — PyPI API token for the ihelpee-fsm project
+  #   RUBYGEMS_API_KEY — RubyGems MFA API key
+  #   MAVEN_CENTRAL_*  — SonatypeCentral credentials + GPG (see the job)
+
+  publish-npm:
+    name: publish — npm (@ihelpee/fsm)
+    needs: [ts, release]
+    if: ${{ vars.PUBLISH_NPM == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          registry-url: https://registry.npmjs.org
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  publish-pypi:
+    name: publish — PyPI (ihelpee-fsm)
+    needs: [python, release]
+    if: ${{ vars.PUBLISH_PYPI == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine upload dist/*
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+
+  publish-rubygems:
+    name: publish — RubyGems (ihelpee-fsm)
+    needs: [ruby, release]
+    if: ${{ vars.PUBLISH_RUBYGEMS == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ruby
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: gem build ihelpee-fsm.gemspec
+      - run: gem push ihelpee-fsm-*.gem
+        env:
+          GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
+
+  publish-maven:
+    name: publish — Maven Central (io.github.ihelpee:fsm)
+    needs: [kotlin, release]
+    if: ${{ vars.PUBLISH_MAVEN == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kotlin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          # Maven Central publishing needs the Sonatype Central credentials
+          # and a signed artifact:
+          #   secrets.MAVEN_USERNAME / secrets.MAVEN_PASSWORD
+          #   secrets.MAVEN_GPG_PRIVATE_KEY / secrets.MAVEN_GPG_PASSPHRASE
+          # Wire the gradle-publish / nexus-publish plugin here once the
+          # Sonatype Central account is set up; the skeleton below is the
+          # intended shape.
+      - name: placeholder
+        run: |
+          echo "Maven Central publishing is not wired yet: add the Sonatype"
+          echo "Central account, GPG signing and the publish plugin, then"
+          echo "flip PUBLISH_MAVEN to true."
