@@ -92,6 +92,11 @@ jobs:
           branch="release/${TAG}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # a stale branch from a previous failed run may exist on the
+          # remote; delete it so the push is a clean fast-forward
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git push origin --delete "$branch" || true
+          fi
           git checkout -b "$branch"
 
           # bump every manifest to the same version (monorepo lockstep)
