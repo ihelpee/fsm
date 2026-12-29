@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "io.github.ihelpee"
-version = "0.1.1"
+version = "0.1.2"
 
 // Maven Central publishing metadata (POM): author Alex Gotardi.
 // The publishing plugin wiring lands with the first release; these values
