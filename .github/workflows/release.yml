@@ -82,11 +82,12 @@ jobs:
             target: aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-    # The macOS hosted runner queue is congested and jobs can sit for
-    # 15+ minutes before being cancelled. Rust consumers compile from
-    # source (cargo/crates.io or the git tag), so a missing prebuilt
-    # dylib must never hold back the whole release.
-    continue-on-error: true
+    # fail-fast: false keeps one failing target from cancelling the others.
+    # We do NOT use continue-on-error here: it hid a real packaging bug
+    # (the Windows job shipped an empty dist/ and still reported success),
+    # so a red Rust job must be visible and block the release. Rust
+    # consumers can always compile from source (cargo / the git tag), but a
+    # broken prebuilt artifact is a release bug worth surfacing.
     defaults:
       run:
         working-directory: rust
@@ -101,17 +102,24 @@ jobs:
           # working-directory is rust/; dist/ lives at the repo root.
           mkdir -p "${GITHUB_WORKSPACE}/dist"
           cd target/release
+          # The crate is a plain rlib (no crate-type = cdylib), so the
+          # artifact Rust consumers link against is the .rlib on every
+          # platform — including Windows, where the old script looked for
+          # *.dll/*.lib (which do not exist) and shipped an empty dist/.
+          # Package the .rlib (+ any .dylib/.dll/.a that happen to exist)
+          # unconditionally and fail loudly if the rlib is missing, so a
+          # packaging bug can never again be hidden behind `|| true`.
+          shopt -s nullglob
+          files=( *.rlib *.a *.so *.dylib *.dll )
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::no Rust library artifacts found in $(pwd)"
+            ls -la
+            exit 1
+          fi
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            cp ihelpee_fsm.dll "${GITHUB_WORKSPACE}/dist/" 2>/dev/null || true
-            zip -j "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.zip" *.dll *.lib 2>/dev/null || true
-          elif [ "${{ matrix.os }}" = "macos-latest" ]; then
-            # macOS builds a dylib + rlib
-            tar czf "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" libihelpee_fsm.dylib libihelpee_fsm.rlib 2>/dev/null || \
-            tar czf "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" *.dylib *.rlib 2>/dev/null || true
+            zip -j "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.zip" "${files[@]}"
           else
-            # linux builds an rlib (static library for Rust consumers)
-            tar czf "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" libihelpee_fsm.rlib 2>/dev/null || \
-            tar czf "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" *.rlib *.a *.so 2>/dev/null || true
+            tar czf "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" "${files[@]}"
           fi
           ls -la "${GITHUB_WORKSPACE}/dist/"
       - uses: actions/upload-artifact@v4
