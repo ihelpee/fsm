@@ -99,8 +99,15 @@ jobs:
       - name: package
         shell: bash
         run: |
-          # working-directory is rust/; dist/ lives at the repo root.
-          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          # working-directory is rust/; dist/ lives at the repo root (one
+          # level up). Use paths RELATIVE to cwd, never an absolute one: on
+          # the windows-latest runner GITHUB_WORKSPACE is "D:\a\fsm\fsm",
+          # and GNU tar reads the leading "D:" as a remote HOST ("Cannot
+          # connect to D: resolve failed"). A relative path has no "D:"
+          # prefix, so this never triggers.
+          #   rust/            -> ../dist        (mkdir)
+          #   rust/target/release -> ../../../dist (tar)
+          mkdir -p ../dist
           cd target/release
           # The crate is a plain rlib (no crate-type = cdylib), so the
           # artifact Rust consumers link against is the .rlib on every
@@ -120,8 +127,8 @@ jobs:
           # windows-latest runner has tar.exe but NOT zip (the old script
           # died with "zip: command not found", exit 127). tar.gz is
           # universal and Rust/cargo consumers unpack it the same way.
-          tar czf "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" "${files[@]}"
-          ls -la "${GITHUB_WORKSPACE}/dist/"
+          tar -czf "../../../dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" "${files[@]}"
+          ls -la ../../../dist/
       - uses: actions/upload-artifact@v4
         with:
           name: rust-${{ matrix.target }}
