@@ -292,6 +292,15 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           echo "releasing ${TAG}"
+          # Idempotent: a re-run or a manual dispatch after the version bot
+          # already created the release must not fail with "release already
+          # exists". When the release exists, upload the assets into it
+          # instead of creating a new one.
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "release ${TAG} already exists — uploading assets into it"
+            gh release upload "${TAG}" dist/* -R "${GITHUB_REPOSITORY}" --clobber
+            exit 0
+          fi
           gh release create "${TAG}" dist/* \
             -R "${GITHUB_REPOSITORY}" \
             --title "fsm ${TAG}" \
