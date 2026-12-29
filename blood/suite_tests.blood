@@ -219,6 +219,11 @@ test "lifecycle: custom init transition hooks" {
     let _ = m.boot()
     assert m.state == "complete"
     assert m.fired == ["onBeforeTransition", "onBeforeInit", "onLeaveState", "onLeaveNone", "onTransition", "onEnterState", "onEnterComplete", "onComplete", "onAfterTransition", "onAfterInit", "onInit"]
+    // Parity with the TS core: a user-declared `init` transition from `none`
+    // must NOT duplicate the `none` state in allStates (TS probe:
+    // init:'BUILTIN' + transition init none->USER_DEST ->
+    // allStates == ['none','BUILTIN','USER_DEST'], 3 entries).
+    assert m.all_states() == ["complete", "none"]
 }
 
 test "lifecycle: halt returns false and stops the queue" {
@@ -348,9 +353,15 @@ test "camelization: event names with dashes or underscores" {
         SpecTransition { name: "do_with_underscore", from: "has_underscore", to: "alreadyCamelized" },
         SpecTransition { name: "doAlreadyCamelized", from: "alreadyCamelized", to: "has-dash" },
     ])
-    assert cap("do-with-dash") == "Do-with-dash"
-    assert camelize_prepended("onBefore", "do-with-dash") == "onBeforeDo-with-dash"
-    assert camelize_prepended("onLeave", "has-dash") == "onLeaveHas-dash"
+    // Parity with the TS core (ts/src/util/camelize.ts): words are split on
+    // `_`/`-`, the first word is lowercased and each following word is
+    // capitalized with its rest lowercased. TS probes:
+    //   camelize("do-with-dash") == "doWithDash"
+    //   camelize_prepended("onBefore", "do-with-dash") == "onBeforeDoWithDash"
+    //   camelize_prepended("onLeave", "has-dash") == "onLeaveHasDash"
+    assert camelize("do-with-dash") == "doWithDash"
+    assert camelize_prepended("onBefore", "do-with-dash") == "onBeforeDoWithDash"
+    assert camelize_prepended("onLeave", "has-dash") == "onLeaveHasDash"
     assert m.fire("do-with-dash")? && m.state == "has_underscore"
     assert m.fire("do_with_underscore")? && m.state == "alreadyCamelized"
     assert m.fire("doAlreadyCamelized")? && m.state == "has-dash"

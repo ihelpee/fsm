@@ -262,8 +262,9 @@ final class Machine
      * with the given family prefix; state 'closed' -> 'onLeaveClosed'.
      * Names with dashes or underscores are camelized like the TypeScript
      * core: 'do-with-dash' -> 'onBeforeDoWithDash', 'SECOND_STATE' ->
-     * 'onLeaveSecondState' (words are lowercased, first word stays as-is,
-     * subsequent words are capitalised).
+     * 'onLeaveSecondState' (the first word is lowercased and subsequent
+     * words are capitalised; a single word whose first character is already
+     * lowercase is kept untouched).
      */
     private static function hookId(string $family, string $target): string
     {
@@ -271,14 +272,24 @@ final class Machine
     }
 
     /**
-     * Camelizes an event or state name into hook-id form (parity with the
-     * TypeScript core's camelize): splits on '_' and '-', lowercases the
-     * first word and capitalises the rest.
+     * Camelizes an event or state name into hook-id form — exact parity with
+     * the TypeScript core's camelize (ts/src/util/camelize.ts):
+     *
+     *  - empty label is returned untouched;
+     *  - splits on '_' and '-';
+     *  - a single word whose first character is ALREADY lowercase is
+     *    returned untouched ('go' -> 'go');
+     *  - otherwise the first word is lowercased and each subsequent word is
+     *    capitalised with the remainder lowercased ('GO' -> 'go',
+     *    'SECOND_STATE' -> 'secondState', 'do-with-dash' -> 'doWithDash').
      */
     private static function camelize(string $label): string
     {
+        if ($label === '') {
+            return $label;
+        }
         $words = preg_split('/[_-]/', $label);
-        if (count($words) === 1) {
+        if (count($words) === 1 && $words[0][0] === strtolower($words[0][0])) {
             return $label;
         }
         $result = strtolower($words[0]);

@@ -299,7 +299,9 @@ the `init` event.
 - `IllegalArgumentException` — invalid `init`: empty or missing state name, or
   a custom init object without `name` (or without both `from` and `to`).
 - `IllegalStateException` — malformed spec: a `from` that is neither a string
-  nor a list, or an empty `from` list.
+  nor a list.
+- `IllegalArgumentException` — an empty `from` list (the engine guards it with
+  `require(...)`).
 - Exceptions thrown by hooks are **not** swallowed — `fire` propagates them.
 
 ## Tests

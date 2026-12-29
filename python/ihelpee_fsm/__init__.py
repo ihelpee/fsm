@@ -72,6 +72,13 @@ class Machine:
             from_state = init.get("from") or "none"
             self._init_transition = (name, from_state, to)
         elif init:
+            # TS parity: configureInitTransition runs mapTransition for a
+            # string init (config.ts), and mapTransition calls addState(to) —
+            # so the init state is always declared, even when it never
+            # appears as a `from`. Register it explicitly (no implicit
+            # 'none' pseudo-state in Python; that is the documented parity
+            # decision).
+            self._add_state(init)
             self.state = init
         else:
             raise ValueError("fsm: init state is required")

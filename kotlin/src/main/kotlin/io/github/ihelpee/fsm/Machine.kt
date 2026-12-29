@@ -151,6 +151,10 @@ class Machine(spec: Map<String, Any?>, hooks: Map<String, (LifecycleContext) -> 
     /** True when the current state equals `target`. */
     fun `is`(target: String): Boolean = state == target
 
+    /** True when the current state is a member of [targets] (parity with the
+     * TypeScript core's `is([...])` array membership). */
+    fun `is`(targets: List<String>): Boolean = targets.any { it == state }
+
     /** True when `event` is available from the current state. */
     fun can(event: String): Boolean =
         map[state]?.containsKey(event) == true || wildcard.containsKey(event)
@@ -283,10 +287,13 @@ class Machine(spec: Map<String, Any?>, hooks: Map<String, (LifecycleContext) -> 
 
         /**
          * Camelizes a target for hook ids (parity with the TypeScript core's
-         * camelize): splits on `_` and `-`, lowercases the first word and
-         * capitalizes the rest — `do-with-dash` -> `DoWithDash`, `GO` ->
-         * `Go`, `second_state` -> `SecondState`; then the first letter is
-         * capitalized: `do-with-dash` -> `DoWithDash`, `closed` -> `Closed`.
+         * camelize): splits on `_` and `-`; a single word whose first
+         * character is already lowercase is returned untouched. Otherwise the
+         * first word is lowercased and every later word has its first
+         * character uppercased and the rest lowercased —
+         * `has_UPPER` -> `hasUpper`, `WORD_with_CASE` -> `wordWithCase`,
+         * `do-with-dash` -> `doWithDash`; then the first letter is
+         * capitalized: `hasUpper` -> `HasUpper`, `closed` -> `Closed`.
          */
         fun cap(target: String): String {
             if (target.isEmpty()) return target
@@ -294,8 +301,12 @@ class Machine(spec: Map<String, Any?>, hooks: Map<String, (LifecycleContext) -> 
             val camelized = if (words.size == 1 && words[0].first().isLowerCase()) {
                 target
             } else {
-                words[0].lowercase() + words.drop(1).joinToString("") {
-                    it.replaceFirstChar { c -> c.uppercase() }
+                words[0].lowercase() + words.drop(1).joinToString("") { word ->
+                    if (word.isEmpty()) {
+                        ""
+                    } else {
+                        word.substring(0, 1).uppercase() + word.substring(1).lowercase()
+                    }
                 }
             }
             return camelized.replaceFirstChar { it.uppercase() }

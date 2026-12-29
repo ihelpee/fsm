@@ -74,7 +74,10 @@ pub fn Machine.new(spec: Spec) -> Machine fails { ReservedName } {
         map.insert(t.from.clone(), inner)
     }
     if !all_states.contains(spec.init) { all_states.push(spec.init.clone()) }
-    all_states.push("none")
+    // 'none' is always a state (parity with the TS core, whose init
+    // transition registers the pseudo-state via addState); never pushed
+    // twice when a spec transition already declared it as `from` (§2.6).
+    if !all_states.contains("none") { all_states.push("none") }
     all_states.sort()
     // The implicit init transition: from the pseudo-state to spec.init.
     if !all_events.contains("init") { all_events.push("init") }
@@ -231,39 +234,123 @@ pub fn run_queue(mut m: Machine, q: Vec<HookSlot>, to: str) -> bool {
     true
 }
 
-/// Camelizes a target: event `open` -> `Open`, state `closed` -> `Closed`.
+/// Camelizes a label exactly like the TS core's `camelize`
+/// (ts/src/util/camelize.ts): splits on `_` and `-`, lowercases the first
+/// word and capitalizes each following word (lowercasing its rest). A
+/// single word whose first character is already lowercase comes back
+/// untouched. Probes (TS): `do-with-dash` -> `doWithDash`,
+/// `has_underscore` -> `hasUnderscore`, `GO` -> `go`,
+/// `SECOND_STATE` -> `secondState`, `open` -> `open`.
+pub fn camelize(label: str) -> str {
+    if label.is_empty() { return label.clone() }
+    // std.text.split takes a single-char separator, so split on '_' then
+    // on '-' within each part — equivalent to the TS `/[_-]/` split.
+    let under: Vec<str> = std.text.split(label, "_")
+    let words: Vec<str> = []
+    for w in under {
+        let dash_parts: Vec<str> = std.text.split(w, "-")
+        for d in dash_parts { words.push(d.clone()) }
+    }
+    // single word whose FIRST character is already lowercase: untouched
+    // (TS camelize.ts:14 checks only the first character)
+    if words.len() == 1u64 {
+        let one: str = words[0].clone()
+        if !one.is_empty() {
+            let c0: str = one[0..1].clone()
+            if std.text.ascii_lower_str(c0.clone()) == c0 { return label.clone() }
+        }
+    }
+    let result: str = std.text.ascii_lower_str(words[0].clone())
+    for i in 1..words.len() {
+        let word: str = words[i].clone()
+        if word.is_empty() { continue }
+        let head: str = std.text.ascii_upper_str(word[0..1].clone())
+        let tail: str = std.text.ascii_lower_str(word[1..].clone())
+        result.push(head)
+        result.push(tail)
+    }
+    result
+}
+
+/// Camelizes a target and prepends a prefix, exactly like the TS core's
+/// `camelize.prepended` (ts/src/util/camelize.ts:30-33): camelize the
+/// target, then capitalize the FIRST letter of the result, leaving the
+/// rest untouched. Event `open` with prefix `onBefore` -> `onBeforeOpen`;
+/// `do-with-dash` -> `onBeforeDoWithDash`; `GO` -> `onBeforeGo`.
+pub fn camelize_prepended(prefix: str, target: str) -> str {
+    let label: str = camelize(target)
+    if label.is_empty() { return prefix.clone() }
+    let head: str = std.text.ascii_upper_str(label[0..1].clone())
+    "${prefix}${head}${label[1..]}"
+}
+
+/// Capitalizes a target for hook ids: event `open` -> `Open`, state
+/// `closed` -> `Closed`. Mirrors the TS `camelize.prepended` shape
+/// (ts/src/util/camelize.ts:30-33): camelize the target first, then
+/// capitalize the first letter of the result. So `do-with-dash` ->
+/// `DoWithDash`, `SECOND_STATE` -> `SecondState`, `GO` -> `Go` (TS
+/// probes). The callback-family builders (contract.blood) assemble hook
+/// ids as `"<family><cap(target)>"`, which is exactly the TS
+/// `camelize.prepended(family, target)` shape.
 pub fn cap(target: str) -> str {
-    if target.is_empty() { "" }
+    let label: str = camelize(target)
+    if label.is_empty() { "" }
     else {
-        let head: str = std.text.ascii_upper_str(target[0..1].clone())
+        let head: str = std.text.ascii_upper_str(label[0..1].clone())
         let out: str = head
-        out.push(target[1..])
+        out.push(label[1..])
         out
     }
 }
 
-/// Camelizes a target and prepends a prefix: event `open` with prefix
-/// `onBefore` -> `onBeforeOpen`.
-pub fn camelize_prepended(prefix: str, target: str) -> str {
-    "${prefix}${cap(target)}"
-}
-
-/// True when `name` would overwrite an instance member: reserved event
-/// names are rejected up front (the TS core's RESERVED_NAMES, minus the
-/// JavaScript prototype members).
+/// True when `name` would overwrite an instance member. Mirrors the TS
+/// core exactly (ts/src/config/config.ts:20-24,96): the name is CAMELIZED
+/// first and compared against RESERVED_NAMES. Probes (TS): `all_states`
+/// -> `allStates` rejected; `CAN` -> `can` rejected; `State` -> `state`
+/// rejected; `observe` rejected; `_fsm` accepted (`camelize('_fsm')` is
+/// `Fsm`, a dead entry in the TS list); `__proto__` accepted
+/// (`camelize('__proto__')` is `Proto`, also a dead entry).
 pub fn is_reserved(name: str) -> bool {
-    name == "state" || name == "is" || name == "can" || name == "cannot"
-        || name == "transitions" || name == "allTransitions" || name == "allStates"
-        || name == "onInvalidTransition" || name == "onPendingTransition"
-        || name == "constructor" || name == "prototype" || name == "toString"
-        || name == "valueOf" || name == "hasOwnProperty"
+    let camel: str = camelize(name)
+    camel == "state" || camel == "is" || camel == "can" || camel == "cannot"
+        || camel == "observe" || camel == "transitions"
+        || camel == "allTransitions" || camel == "allStates"
+        || camel == "onInvalidTransition" || camel == "onPendingTransition"
+        || camel == "constructor" || camel == "prototype"
+        || camel == "hasOwnProperty" || camel == "toString" || camel == "valueOf"
 }
 /// The queue position of a hook id (the contracts/README.md table):
 /// `onBeforeTransition` 1, `onBefore<Event>` 2, `onLeaveState` 3,
 /// `onLeave<State>` 4, `onTransition` 5, (state change 6),
 /// `onEnterState` 7, `onEnter<State>` 8, `on<State>` 9,
 /// `onAfterTransition` 10, `onAfter<Event>` 11, `on<Event>` 12.
-pub fn family_of(id: str) -> u64 {
+///
+/// WHY THIS NEEDS CONTEXT: families 4/8/9 target a STATE and families
+/// 2/11/12 target an EVENT, and the TS core keeps the `on` family under
+/// ONE map: `addStateLifecycleNames` writes `lifecycle.on[state]` and
+/// `addTransitionLifecycleNames` writes `lifecycle.on[transition]`
+/// (config.ts:81-85 vs 110-114), both producing `on<Cap(name)>`. When a
+/// state and an event camelize to the SAME id (state `Open` + event
+/// `open` -> `onOpen`), the TS queue reads `lifecycle.on[to]` at slot 9
+/// AND `lifecycle.on[transition]` at slot 12 (jsm.ts:241,244) — the
+/// observer fires at BOTH slots. Probe (TS, node): state `Open` +
+/// transition `open` -> `onOpen` fires on entering `Open` (slot 9) and
+/// again on firing `open` (slot 12). So an id like `onOpen` is genuinely
+/// ambiguous: it is family 9 when its suffix names a state and family 12
+/// when it names an event, and the id alone cannot tell.
+///
+/// The `states`/`events` parameters supply that missing context: an
+/// `on<Suffix>` id routes to family 9 when `Suffix` (camelized, then
+/// lowercased back to a raw-name comparison) is a known STATE, and to
+/// family 12 when it is a known EVENT (event wins on a true collision,
+/// mirroring the TS map write order — `addTransition` runs after
+/// `addState` in `mapTransition`). With NO context (the defaults, as
+/// `contract.blood` calls `family_of(id)`), the ambiguous `on<Suffix>`
+/// family stays 12 — the pre-existing, harmless routing, because
+/// `contract.blood` registers family 9 through `family_base("onState")`,
+/// never through `family_of`. Probes (TS, node): `family_of("onOpened",
+/// ["opened"], [])` == 9; `family_of("onOpen", [], ["open"])` == 12.
+pub fn family_of(id: str, states: Vec<str> = [], events: Vec<str> = []) -> u64 {
     if id == "onBeforeTransition" { 1 }
     else if id.starts_with("onBefore") { 2 }
     else if id == "onLeaveState" { 3 }
@@ -271,8 +358,30 @@ pub fn family_of(id: str) -> u64 {
     else if id == "onTransition" { 5 }
     else if id == "onEnterState" { 7 }
     else if id.starts_with("onEnter") { 8 }
-    else if id.starts_with("onState") { 9 }
+    else if id == "onState" { 9 }
     else if id == "onAfterTransition" { 10 }
     else if id.starts_with("onAfter") { 11 }
+    else if id.starts_with("on") {
+        // `on<Suffix>`: family 9 (state) or 12 (event). Decide by context:
+        // the suffix is the camelized target capitalized; a state/event
+        // name matches when lower(camelize(name)) == lower(suffix). Event
+        // wins on collision (TS map write order: addTransition after
+        // addState). Probe (TS, node): state 'opened' -> id 'onOpened'
+        // (suffix 'Opened', camelize 'opened'); event 'open' -> id 'onOpen'
+        // (suffix 'Open', camelize 'open'); state 'Open' and event 'open'
+        // BOTH give suffix 'Open' -> ambiguous, event wins.
+        let suffix: str = std.text.ascii_lower_str(id[2..].clone())
+        let is_state: bool = false
+        for s in states {
+            if std.text.ascii_lower_str(camelize(s)) == suffix { is_state = true }
+        }
+        let is_event: bool = false
+        for e in events {
+            if std.text.ascii_lower_str(camelize(e)) == suffix { is_event = true }
+        }
+        if is_event { 12 }
+        else if is_state { 9 }
+        else { 12 }
+    }
     else { 12 }
 }

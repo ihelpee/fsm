@@ -26,7 +26,14 @@ module IhelpeeFsm
       @map = {}      # state => { event => destination }
       @wildcard = {} # event => destination
       @hooks = {}    # hook id => [hooks]
-      @data = spec['data'] || {}
+      # D2 (corrigida): each instance owns its data. The TypeScript core
+      # mixes `data` into the instance key-by-key (util/mixin.ts), so muting
+      # one machine never leaks into another built from the same options
+      # hash. A shallow dup gives the same isolation: the mixin is shallow,
+      # so nested values are still shared by reference on BOTH engines
+      # (probe: f1.value = 99 leaves f2.value === 1 and opts.data.value === 1).
+      data = spec['data'] || {}
+      @data = data.is_a?(Hash) ? data.dup : data
 
       # init is required (parity decision shared with the Python port: the
       # TS core's implicit 'none' pseudo-state default is not ported; tests
@@ -156,8 +163,31 @@ module IhelpeeFsm
       mapped == WILDCARD ? @state : mapped
     end
 
-    def cap(s)
-      s.empty? ? s : s[0].upcase + s[1..]
+    # Camelizes a label exactly like the TypeScript core (ts/src/util/
+    # camelize.ts): splits on `_-`, lowercases the first word, capitalizes
+    # the remaining words. A single word whose first character is already
+    # lowercase is returned untouched. Split keeps empty fields (limit -1)
+    # so "x--y" camelizes like the JS `split(/[_-]/)` (words ["x","","y"]).
+    def camelize(label)
+      return label if label.empty?
+
+      words = label.split(/[_-]/, -1)
+      return label if words.length == 1 && words[0][0].downcase == words[0][0]
+
+      result = words[0].downcase
+      words[1..].each do |word|
+        result += word[0].to_s.upcase + word[1..].to_s.downcase
+      end
+      result
+    end
+
+    # Hook-id builder, exactly like camelize.prepended (ts/src/util/
+    # camelize.ts): camelize the label, then capitalize its first
+    # character and append to the prefix.
+    # camelize_prepend('onBefore', 'GO') # => 'onBeforeGo'
+    def camelize_prepend(prefix, label)
+      camelized = camelize(label)
+      prefix + camelized[0].upcase + camelized[1..]
     end
 
     def add_state(name)
@@ -182,25 +212,25 @@ module IhelpeeFsm
           @hooks['onBeforeTransition'] ||= []
           @hooks['onBeforeTransition'] << noop if has_wildcard.call(targets) || !events.empty?
         when 'onBefore'
-          events.each { |e| (@hooks["onBefore#{cap(e)}"] ||= []) << noop }
+          events.each { |e| (@hooks[camelize_prepend('onBefore', e)] ||= []) << noop }
         when 'onLeaveState'
           (@hooks['onLeaveState'] ||= []) << noop
         when 'onLeave'
-          states_of.call(targets).each { |s| (@hooks["onLeave#{cap(s)}"] ||= []) << noop }
+          states_of.call(targets).each { |s| (@hooks[camelize_prepend('onLeave', s)] ||= []) << noop }
         when 'onTransition'
           (@hooks['onTransition'] ||= []) << noop
         when 'onEnterState'
           (@hooks['onEnterState'] ||= []) << noop
         when 'onEnter'
-          states_of.call(targets).each { |s| (@hooks["onEnter#{cap(s)}"] ||= []) << noop }
+          states_of.call(targets).each { |s| (@hooks[camelize_prepend('onEnter', s)] ||= []) << noop }
         when 'onState'
-          states_of.call(targets).each { |s| (@hooks["on#{cap(s)}"] ||= []) << noop }
+          states_of.call(targets).each { |s| (@hooks[camelize_prepend('on', s)] ||= []) << noop }
         when 'onAfterTransition'
           (@hooks['onAfterTransition'] ||= []) << noop
         when 'onAfter'
-          events.each { |e| (@hooks["onAfter#{cap(e)}"] ||= []) << noop }
+          events.each { |e| (@hooks[camelize_prepend('onAfter', e)] ||= []) << noop }
         when 'on'
-          events.each { |e| (@hooks["on#{cap(e)}"] ||= []) << noop }
+          events.each { |e| (@hooks[camelize_prepend('on', e)] ||= []) << noop }
         else
           raise ArgumentError, "fsm: unknown callbacks family #{family}"
         end
@@ -216,17 +246,17 @@ module IhelpeeFsm
 
       steps = [
         ['onBeforeTransition', false],
-        ["onBefore#{cap(event)}", false],
+        [camelize_prepend('onBefore', event), false],
         ['onLeaveState', true],
-        ["onLeave#{cap(from)}", true],
+        [camelize_prepend('onLeave', from), true],
         ['onTransition', false],
         [nil, false], # doTransit
         ['onEnterState', true],
-        ["onEnter#{cap(to)}", true],
-        ["on#{cap(to)}", true],
+        [camelize_prepend('onEnter', to), true],
+        [camelize_prepend('on', to), true],
         ['onAfterTransition', false],
-        ["onAfter#{cap(event)}", false],
-        ["on#{cap(event)}", false],
+        [camelize_prepend('onAfter', event), false],
+        [camelize_prepend('on', event), false],
       ]
 
       steps.each do |id, only_when_changed|

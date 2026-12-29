@@ -16,21 +16,30 @@ exposes, in its own idiom:
 
 - **state** — the current state (starts at `spec.init`);
 - **is(target)** — true when the current state equals `target` (string);
-- **can(event)** — true when `event` is available from the current state.
-  A state-specific mapping wins; otherwise the wildcard `*` mapping is used.
-  Unknown events are never available. Note: an event declared for *another*
-  state is still "available" here — availability is per-event-name, and the
-  rejection happens at fire time;
+- **can(event)** — true when `event` has a mapping (state-specific or
+  wildcard `*`) **from the current state**. An event declared only for
+  *another* state is NOT available here; `can` is state-scoped and never
+  throws;
 - **cannot(event)** — the negation of `can`;
 - **fire(event)** — resolves the destination (state-specific mapping wins,
   then wildcard); when no mapping exists, **raises an error** and the state
   must not change. When a mapping exists, runs the lifecycle (below) and
   moves to the destination, returning `true` — or returns `false` when a
   hook halts the transition;
+
+  > Ground-truth note: the TypeScript core's `fire` returns the **value
+  returned by the last lifecycle observer** (a hook returning `42` makes
+  `fire` return `42`; only the strict boolean `false` halts). Ports that
+  return a strict boolean per this contract are intentional divergences.
 - **transitions()** — the events available from the current state
-  (state-specific plus wildcard), sorted;
-- **allStates() / allTransitions()** — every state / every event declared,
-  sorted;
+  (state-specific plus wildcard). The TypeScript core returns them in
+  declaration order, possibly with duplicates; ports SHOULD return them
+  sorted and deduplicated (this contract's historical note: the core is
+  the reference for content, the sorted form is the port convention);
+- **allStates() / allTransitions()** — every state / every event the
+  machine knows. The TypeScript core includes the pseudo-state `none` in
+  allStates and the implicit `init` event in allTransitions; ports SHOULD
+  include `none` and MAY omit `init` (document the choice);
 - **data** — the key/value pairs of `spec.data`, readable from the machine
   (the accessor is language-idiomatic: instance properties, a map, or a
   dictionary).
@@ -77,6 +86,12 @@ before asserting anything.
 
 Each hook receives the lifecycle context `{ event, from, to, transition }`
 (`event`/`transition` = the event being fired).
+
+> Ground-truth note: in the TypeScript core the context's `event` field is
+> overwritten while the queue runs and holds the **id of the hook currently
+> executing** (e.g. `onBeforeOpen`), not the fired event name. Ports that
+> keep `event` = the fired event name (this contract's wording) are
+> intentional divergences; the fixtures do not assert this field.
 
 **Halt**: when a hook returns the boolean `false`, the transition stops —
 subsequent hooks do not run and `fire` returns `false`. If the halt happens
