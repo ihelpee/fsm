@@ -78,8 +78,6 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     # fail-fast: false keeps one failing target from cancelling the others.
@@ -132,6 +130,44 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: rust-${{ matrix.target }}
+          path: ${{ github.workspace }}/dist/ihelpee-fsm-*
+
+  # macOS runs in its OWN optional job. The macOS hosted runner queue is
+  # congested and GitHub cancels jobs that sit too long (this happened
+  # twice to the v0.1.4 release). A cancelled macOS job is pure
+  # infrastructure, not a packaging bug, so it must not block the whole
+  # release — and Rust consumers can always compile from source (cargo /
+  # the git tag). Linux and Windows stay in the main rust job above so a
+  # real packaging bug there still fails the release loudly.
+  rust-macos:
+    name: rust — aarch64-apple-darwin (optional)
+    runs-on: macos-latest
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+      - run: cargo build --release
+      - name: package
+        shell: bash
+        run: |
+          mkdir -p ../dist
+          cd target/release
+          shopt -s nullglob
+          files=( *.rlib *.a *.so *.dylib *.dll )
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::no Rust library artifacts found in $(pwd)"
+            ls -la
+            exit 1
+          fi
+          tar -czf "../../../dist/ihelpee-fsm-aarch64-apple-darwin.tar.gz" "${files[@]}"
+          ls -la ../../../dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-aarch64-apple-darwin
           path: ${{ github.workspace }}/dist/ihelpee-fsm-*
 
   python:
