@@ -116,11 +116,11 @@ jobs:
             ls -la
             exit 1
           fi
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            zip -j "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.zip" "${files[@]}"
-          else
-            tar czf "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" "${files[@]}"
-          fi
+          # Use tar on every platform: the Git Bash shipped with the
+          # windows-latest runner has tar.exe but NOT zip (the old script
+          # died with "zip: command not found", exit 127). tar.gz is
+          # universal and Rust/cargo consumers unpack it the same way.
+          tar czf "${GITHUB_WORKSPACE}/dist/ihelpee-fsm-${{ matrix.target }}.tar.gz" "${files[@]}"
           ls -la "${GITHUB_WORKSPACE}/dist/"
       - uses: actions/upload-artifact@v4
         with:
