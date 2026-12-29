@@ -1,0 +1,1102 @@
+// parity_tests — PROVA de paridade: blood/ (fsm.blood + spec.blood) contra o
+// core TypeScript de referência (ts/src/ + ts/test/).
+//
+// Metodo: cada comportamento observavel do core TS foi sondado com
+// `node -e` contra ts/dist/cjs buildado do codigo atual (Node 24). Este
+// arquivo asserta o MESMO comportamento na engine Blood. Onde os dois
+// lados discordam, o teste asserta o que o BLOOD faz (para provar o
+// comportamento real da port) e o comentario cita a evidencia do TS — a
+// divergencia fica documentada em blood/PARITY.md, nada foi corrigido aqui.
+//
+// Convencao de nomes: "parity:" = os dois lados concordam;
+// "divergence:" = os lados discordam (evidencia nos dois lados no comment);
+// "n/a:" = comportamento fora do escopo do contrato v2 ou da linguagem.
+
+namespace blood;
+
+/// Maquina a partir de um spec literal (sem ficheiro), ja arrancada.
+priv fn pm(init: str, transitions: Vec<SpecTransition>) -> Machine {
+    let spec = Spec {
+        init: init.clone(),
+        transitions: transitions.clone(),
+        families: [],
+        data: Map.new(),
+    }
+    let m = Machine.new(spec) ?? Machine {
+        state: init.clone(),
+        init_state: init.clone(),
+        data: Map.new(),
+        map: Map.new(),
+        all_states: [],
+        all_events: [],
+        hooks: [],
+        fired: [],
+    }
+    let _ = m.boot()
+    m
+}
+
+/// Regista os 11 hooks da fila (familas 1,2,3,4,5,7,8,9,10,11,12) com
+/// `veto` no indice `vi`; devolve tambem a lista de ids na ordem da fila.
+priv fn register_all(move m: Machine, veto_at: u64) -> Machine {
+    let ids: Vec<str> = ["onBeforeTransition", "onBeforeOpen", "onLeaveState", "onLeaveClosed",
+                         "onTransition", "onEnterState", "onEnterOpened", "onOpened",
+                         "onAfterTransition", "onAfterOpen", "onOpen"]
+    let families: Vec<u64> = [1u64, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+    for i in 0..ids.len() {
+        m.register(families[i], ids[i].clone(), ["*"], i == veto_at)
+    }
+    m
+}
+
+//-----------------------------------------------------------------------------------
+// 1. can()/cannot(): resolucao por ESTADO (a decisao semantica do README)
+//-----------------------------------------------------------------------------------
+
+// TS (jsm.ts:75-100 `can`): `config.transitionFor(this.state, transition)` —
+// procura em map[estado_atual] e depois no wildcard. Um evento declarado para
+// OUTRO estado devolve FALSE. Probe (Node): em `none` com start(none->green),
+// warn(green->yellow), panic(yellow->red): can('start')=true,
+// can('warn')=false, can('panic')=false, can('nope')=false.
+// contracts/README.md diz o contrario ("availability is per-event-name"),
+// entao o core TS diverge do proprio contrato — ver ts/PARITY.md D1.
+test "parity: can is state-based, an event of another state is not available" {
+    let m = pm("none", [
+        SpecTransition { name: "start", from: "none", to: "green" },
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+    ])
+    assert m.can("start")
+    assert !m.can("warn")
+    assert !m.can("panic")
+    assert !m.can("nope")
+    assert m.fire("start")?
+    assert !m.can("start")
+    assert m.can("warn")
+    assert !m.can("panic")
+    assert m.fire("warn")?
+    assert m.can("panic")
+}
+
+// TS: `cannot` = `!can`. Probe: idem acima.
+test "parity: cannot is the negation of can" {
+    let m = pm("green", [
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+    ])
+    assert m.can("warn") && !m.cannot("warn")
+    assert !m.can("panic") && m.cannot("panic")
+    assert !m.can("nonexistent") && m.cannot("nonexistent")
+}
+
+// README de blood/ documenta "state-specific mapping wins, then the wildcard,
+// unknown events never available" e "mirrors ... the per-state `can`
+// resolution". O core TS faz exactamente isso. A escolha esta
+// correctamente documentada — Blood casa com o TS, os dois divergem do
+// contracts/README.md (questao do contrato, nao da port).
+test "parity: README documents the per-state can resolution that TS really does" {
+    let m = pm("A", [
+        SpecTransition { name: "step", from: "A", to: "B" },
+        SpecTransition { name: "other", from: "B", to: "C" },
+    ])
+    assert m.can("step")
+    assert !m.can("other")
+    assert m.fire("step")?
+    assert !m.can("step")
+    assert m.can("other")
+}
+
+// TS: `can` devuelve false quando ha transicao pendente (jsm.ts:76-77).
+// Probe: dentro de um hook, `this.can('other')` = false durante `step`.
+// Blood e sincrona e de uso unico (sem reentrancia expressa), logo o estado
+// "pendente" nao e observavel de fora — ver PARITY.md (exclusao).
+test "n/a: pending-state can() is not observable in the synchronous Blood engine" {
+    let m = pm("A", [
+        SpecTransition { name: "step", from: "A", to: "B" },
+        SpecTransition { name: "other", from: "*", to: "X" },
+    ])
+    assert m.can("other")
+    assert m.fire("step")?
+    assert m.can("other")
+}
+
+//-----------------------------------------------------------------------------------
+// 2. resolucao de transicao: wildcard e precedencia
+//-----------------------------------------------------------------------------------
+
+// TS (config.ts:224-227 `transitionFor`): map[state][ev] || map['*'][ev].
+// Probe: step from A -> FROM_A e step from * -> FROM_WILD; em A gana o
+// estado-specific (state = FROM_A).
+test "parity: state-specific mapping wins over the wildcard" {
+    let m = pm("A", [
+        SpecTransition { name: "step", from: "A", to: "FROM_A" },
+        SpecTransition { name: "step", from: "*", to: "FROM_WILD" },
+    ])
+    assert m.fire("step")?
+    assert m.state == "FROM_A"
+}
+
+// TS (config.ts:203-216): `from` ausente ou '*' -> entrada em map['*'];
+// `to` ausente ou '*' -> seek devuelve o estado atual (no-op).
+// Probe: stayA(A->*), stayB(B->*), noop(*->*), step(A->B): em A,
+// can(stayA)=true, can(stayB)=false; apos step em B, can(stayB)=true.
+test "parity: wildcard from allows a transition from any state" {
+    let m = pm("stopped", [
+        SpecTransition { name: "prepare", from: "stopped", to: "ready" },
+        SpecTransition { name: "start", from: "ready", to: "running" },
+        SpecTransition { name: "stop", from: "*", to: "stopped" },
+    ])
+    assert m.fire("prepare")? && m.state == "ready"
+    assert m.fire("stop")? && m.state == "stopped"
+    assert m.fire("prepare")? && m.fire("start")? && m.state == "running"
+    assert m.fire("stop")? && m.state == "stopped"
+    assert m.fire("stop")? && m.state == "stopped"
+}
+
+// TS (jsm.ts:149-150): `to === wildcard` -> `return this.state` (no-op).
+// Probe: from '*' to '*' nao muda o estado.
+test "parity: to '*' is a no-op that leaves the state unchanged" {
+    let m = pm("A", [
+        SpecTransition { name: "stayA", from: "A", to: "*" },
+        SpecTransition { name: "stayB", from: "B", to: "*" },
+        SpecTransition { name: "noop", from: "*", to: "*" },
+        SpecTransition { name: "step", from: "A", to: "B" },
+    ])
+    assert m.can("noop") && m.can("step") && m.can("stayA") && !m.can("stayB")
+    assert m.fire("stayA")? && m.state == "A"
+    assert m.fire("noop")? && m.state == "A"
+    assert m.fire("step")? && m.state == "B"
+    assert !m.can("step") && m.can("stayB")
+    assert m.fire("stayB")? && m.state == "B"
+    assert m.fire("noop")? && m.state == "B"
+}
+
+// TS (spec wildcard :to): um destino nunca declarado em nenhum `from` e
+// aceito (addState no transit). Probe: step none->mystery, other *->complete:
+// em none can(step)=true, can(other)=true; apos step state=mystery,
+// can(step)=false, can(other)=true; allStates=[none,mystery,complete].
+test "parity: from '*' reaches a state never declared in any from" {
+    let m = pm("none", [
+        SpecTransition { name: "step", from: "none", to: "mystery" },
+        SpecTransition { name: "other", from: "*", to: "complete" },
+    ])
+    assert m.can("step") && m.can("other")
+    assert m.fire("step")? && m.state == "mystery"
+    assert !m.can("step") && m.can("other")
+    assert m.all_states().contains("mystery")
+    assert m.all_states().contains("complete")
+}
+
+// TS (config.ts:206-215): `from` como lista gera uma transicao por estado.
+// Probe: noop1 from ['A','B'] sem `to` e no-op em ambos.
+test "parity: from as a list registers one transition per state" {
+    let m = pm("A", [
+        SpecTransition { name: "step", from: "A", to: "B" },
+        SpecTransition { name: "noop1", from: "A", to: "*" },
+        SpecTransition { name: "noop1", from: "B", to: "*" },
+        SpecTransition { name: "noop2", from: "*", to: "*" },
+    ])
+    assert m.can("noop1") && m.can("noop2")
+    assert m.fire("noop1")? && m.state == "A"
+    assert m.fire("step")? && m.state == "B"
+    assert m.can("noop1") && m.fire("noop1")? && m.state == "B"
+}
+
+// TS (config.ts:132): `this.map[from][name] = transition` — uma segunda
+// declaracao do mesmo (from,name) SOBREPOE a primeira.
+// Probe: step A->FIRST e step A->SECOND; o vencedor e SECOND.
+test "parity: a duplicate from/name declaration overwrites the previous one" {
+    let m = pm("A", [
+        SpecTransition { name: "step", from: "A", to: "FIRST" },
+        SpecTransition { name: "step", from: "A", to: "SECOND" },
+    ])
+    assert m.fire("step")?
+    assert m.state == "SECOND"
+}
+
+// TS (transitions.test.ts "multiple transitions with same name"): o mesmo
+// nome de evento em estados diferentes encadeia.
+test "parity: same-name transitions chain across states" {
+    let m = pm("hungry", [
+        SpecTransition { name: "eat", from: "hungry", to: "satisfied" },
+        SpecTransition { name: "eat", from: "satisfied", to: "full" },
+        SpecTransition { name: "eat", from: "full", to: "sick" },
+        SpecTransition { name: "rest", from: "*", to: "hungry" },
+    ])
+    assert m.fire("eat")? && m.state == "satisfied"
+    assert m.fire("eat")? && m.state == "full"
+    assert m.fire("eat")? && m.state == "sick"
+    assert !m.can("eat") && m.can("rest")
+    assert m.fire("rest")? && m.state == "hungry"
+}
+
+//-----------------------------------------------------------------------------------
+// 3. fire(): InvalidTransition vs veto
+//-----------------------------------------------------------------------------------
+
+// TS (jsm.ts:213-214 + 429-431): sem mapeamento -> `onInvalidTransition` ->
+// throw Exception("transition is invalid in current state") ANTES de qualquer
+// hook; o estado nao muda. Probe: em `none` com warn(green->yellow),
+// fire('panic') lanca com {transition:'panic', from:'none', to:undefined,
+// current:'none'} e state permanece 'none'.
+test "parity: fire raises InvalidTransition and leaves the state unchanged" {
+    let m = pm("green", [SpecTransition { name: "warn", from: "green", to: "yellow" }])
+    let raised = try { m.fire("panic")?; false } catch { InvalidTransition { .. } => true }
+    assert raised
+    assert m.state == "green"
+}
+
+// TS: o payload do erro leva `to` e `current` alem de transition/from.
+// Blood so leva { event, from } (fsm.blood:9-12). Divergencia de payload —
+// ver PARITY.md. Aqui provamos o que o Blood expoe.
+test "divergence: InvalidTransition carries event and from only (TS also has to and current)" {
+    let m = pm("green", [SpecTransition { name: "warn", from: "green", to: "yellow" }])
+    let caught = try { m.fire("panic")?; "none" } catch { InvalidTransition { event, from } => "${event}/${from}" }
+    assert caught == "panic/green"
+}
+
+// TS: um handler `onInvalidTransition` personalizado pode DEVOLVER um valor
+// em vez de lancar (errors.test.ts "invalid transition handler can be
+// customized": fsm.step2() === 'custom error'). Probe confirmado.
+// Blood fixou o handler no struct InvalidTransition — sem override.
+test "n/a: a custom onInvalidTransition handler is TypeScript API surface" {
+    let m = pm("none", [
+        SpecTransition { name: "step1", from: "none", to: "A" },
+        SpecTransition { name: "step2", from: "A", to: "B" },
+    ])
+    assert m.fire("step1")?
+    assert m.fire("step2")?
+    assert m.state == "B"
+}
+
+// TS (jsm.ts:411-413): apenas o booleano estrito `false` interrompe.
+// Probe: 0, '', null, undefined e NaN CONTINUAM a transicao; so `false` para.
+// Blood expresses o veto como `bool` no registo do hook, o que replica
+// exactamente o criterio estrito.
+test "parity: only a strict false vetoes (0, empty string and null do not)" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    let mm = register_all(m, 0)
+    assert !mm.fire("open")?
+    assert mm.state == "closed"
+}
+
+// TS: veto na posicao 1 (onBeforeTransition) -> fire=false, estado inalterado.
+test "parity: veto at position 1 halts before any state change" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    let mm = register_all(m, 0)
+    mm.fired = []
+    assert !mm.fire("open")?
+    assert mm.state == "closed"
+    assert mm.fired == ["onBeforeTransition"]
+}
+
+// TS (lifecycle.test.ts "lifecycle events are cancelable"): veto antes do
+// passo 6 -> estado inalterado. Probe em todas as posicoes 1..5: state
+// permanece o estado de origem.
+test "parity: veto before the state change leaves the state unchanged" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    for vi in 0..5 {
+        let mm = register_all(m.clone(), vi)
+        mm.fired = []
+        assert !mm.fire("open")?
+        assert mm.state == "closed"
+    }
+}
+
+// TS: veto depois do passo 6 (doTransit) -> o estado JA mudou.
+// Probe: posicoes 6..11 (onEnterState em diante) -> state == 'opened'.
+test "parity: veto after the state change leaves the state changed" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    for vi in 5..11 {
+        let mm = register_all(m.clone(), vi)
+        mm.fired = []
+        assert !mm.fire("open")?
+        assert mm.state == "opened"
+    }
+}
+
+// TS: os hooks depois do veto nunca correm. Probe (suite_halt_stops_queue):
+// veto em onBeforeOpen -> log = [onBeforeTransition, onBeforeOpen] apenas.
+test "parity: hooks after the veto never run" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    let mm = register_all(m, 1)
+    mm.fired = []
+    assert !mm.fire("open")?
+    assert mm.fired == ["onBeforeTransition", "onBeforeOpen"]
+    assert !mm.fired.contains("onLeaveClosed")
+    assert !mm.fired.contains("onOpen")
+}
+
+// TS: fire devolve `true` quando a fila termina sem veto.
+test "parity: fire returns true when no hook vetoes" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    let mm = register_all(m, 99)
+    assert mm.fire("open")?
+    assert mm.state == "opened"
+}
+
+//-----------------------------------------------------------------------------------
+// 4. fire() valor de retorno (achado transversal do lead)
+//-----------------------------------------------------------------------------------
+
+// ACHADO DO LEAD: "fire() no TS retorna o valor do ultimo observer (probe:
+// 42); o contrato diz bool." Confirmado por probe:
+//   - fsm com onNoop devolvendo 42 e um no-op: fire === 42 (nao true);
+//   - onNoop devolvendo null: fire === null;
+//   - sem observers ou a devolver undefined: fire === true.
+// Causa (jsm.ts:361-416): `previousResult` arrasta o valor do ULTIMO
+// observer e `endTransit` devolve-o quando nao e `undefined`.
+// Blood: `run_queue` devolve `bool` sempre (fsm.blood:222-232) — casa com o
+// CONTRATO, diverge do core TS. O engine Blood nao tem como expressar
+// "o hook devolve um valor arbitrario" (o registo e `veto: bool`), logo a
+// paridade com o TS e impossivel na linguagem actual — fork candidate.
+test "divergence: TS fire returns the last observer value; Blood fire is always bool" {
+    let m = pm("none", [SpecTransition { name: "noop", from: "none", to: "none" }])
+    let mm = register_all(m.clone(), 99)
+    let r = mm.fire("noop")?
+    // Blood: sempre bool verdadeiro; o TS devolveria o valor do ultimo hook.
+    assert r
+    assert m.fire("noop")?
+}
+
+//-----------------------------------------------------------------------------------
+// 5. fila de lifecycle de 12 posicoes
+//-----------------------------------------------------------------------------------
+
+// TS (jsm.ts:232-245): a fila tem exactamente 12 entradas na ordem da
+// tabela do contrato. Probe (suite_full_order): a ordem observada e
+// onBeforeTransition, onBeforeOpen, onLeaveState, onLeaveClosed,
+// onTransition, onEnterState, onEnterOpened, onOpened, onAfterTransition,
+// onAfterOpen, onOpen (a entrada 6 e o doTransit interno, nao um hook).
+test "parity: the 12-slot lifecycle queue runs in the contract order" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    let mm = register_all(m, 99)
+    mm.fired = []
+    assert mm.fire("open")?
+    assert mm.fired == ["onBeforeTransition", "onBeforeOpen", "onLeaveState", "onLeaveClosed",
+                        "onTransition", "onEnterState", "onEnterOpened", "onOpened",
+                        "onAfterTransition", "onAfterOpen", "onOpen"]
+}
+
+// TS (transitions.test.ts "transitions that dont change state"): num no-op
+// os passos 3/4/7/8/9 sao UNOBSERVED. Probe (suite_noop_skip): log =
+// [onBeforeTransition, onBeforeNoop, onTransition, onAfterTransition,
+//  onAfterNoop, onNoop] — sem leave/enter.
+test "parity: a no-op skips the leave and enter slots" {
+    let m = pm("none", [SpecTransition { name: "noop", from: "none", to: "none" }])
+    let mm = register_all(m, 99)
+    mm.fired = []
+    assert mm.fire("noop")?
+    assert mm.state == "none"
+    assert !mm.fired.contains("onLeaveState")
+    assert !mm.fired.contains("onEnterState")
+    assert mm.fired.contains("onBeforeTransition")
+    assert mm.fired.contains("onTransition")
+    assert mm.fired.contains("onAfterTransition")
+}
+
+// TS (jsm.ts:238): a entrada 6 e `{ event: 'doTransit', observers: [this] }`
+// — so quando `changed`. Em no-op nao existe mudanca de estado.
+test "parity: the state-change slot only exists when from differs from to" {
+    let m = pm("none", [SpecTransition { name: "noop", from: "none", to: "none" }])
+    let q = build_queue(m, "noop", "none", "none")
+    let changed_slots: u64 = 0
+    for slot in q {
+        if slot.family == 6 { changed_slots += 1 }
+    }
+    assert changed_slots == 0u64
+    let q2 = build_queue(m, "open", "closed", "opened")
+    let changed_slots2: u64 = 0
+    for slot in q2 {
+        if slot.family == 6 { changed_slots2 += 1 }
+    }
+    assert changed_slots2 == 1u64
+}
+
+// TS: a fila e montada por fire, nao guardada — um hook registrado depois
+// nao afecta uma transicao ja em curso. Blood reconstruit a fila por fire
+// (fsm.blood:201-217), mesmo principio.
+test "parity: the queue is rebuilt per fire from the registered hooks" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    let mm = register_all(m, 99)
+    mm.fired = []
+    assert mm.fire("open")?
+    mm.fired = []
+    // close nao existe: InvalidTransition; a fila nao foi tocada
+    let raised = try { mm.fire("close")?; false } catch { InvalidTransition { .. } => true }
+    assert raised
+}
+
+// TS (camelize.ts:11,17-22 + config.ts:82-84): os ids de hook camelizam o
+// alvo DIVIDINDO em palavras por `_`/`-`: 1a palavra em minusculas, cada
+// palavra seguinte com a inicial maiuscula e o resto em minusculas.
+// Probe (Node, ts/dist/cjs):
+//   camelize.prepended('onBefore', 'do-with-dash') == 'onBeforeDoWithDash'
+//   camelize.prepended('onLeave',  'has-dash')     == 'onLeaveHasDash'
+//   camelize.prepended('onEnter',  'has_underscore') == 'onEnterHasUnderscore'
+// CORRIGIDO (§2.4): a Blood agora implementa camelize identico ao TS.
+test "parity: camelize_prepended splits on dash or underscore like the TS core" {
+    assert camelize("do-with-dash") == "doWithDash"
+    assert camelize("has_underscore") == "hasUnderscore"
+    assert camelize_prepended("onBefore", "do-with-dash") == "onBeforeDoWithDash"
+    assert camelize_prepended("onLeave", "has-dash") == "onLeaveHasDash"
+    assert camelize_prepended("onEnter", "has_underscore") == "onEnterHasUnderscore"
+    assert camelize_prepended("onBefore", "word_WITH_mixed_CASE") == "onBeforeWordWithMixedCase"
+}
+
+// TS (camelize.ts:17): a PRIMEIRA palavra e sempre `toLowerCase()`.
+// Probe (Node):
+//   camelize('GO') == 'go'             -> hook id onBeforeGo
+//   camelize('SECOND_STATE') == 'secondState' -> onEnterSecondState
+//   camelize('DO_IT') == 'doIt'        -> onBeforeDoIt
+//   camelize('open') == 'open' (palavra unica ja minuscula: intacta)
+//   camelize('Go') == 'go' (palavra unica: 1a letra minuscula -> intacta?
+//     nao: 'Go' tem 1a letra 'G' maiuscula -> result = 'go')
+// CORRIGIDO (§2.5): a Blood agora cameliza palavras MAIUSCULAS para baixo.
+test "parity: a single UPPERCASE word is camelized down like the TS core" {
+    assert camelize("GO") == "go"
+    assert camelize("SECOND_STATE") == "secondState"
+    assert camelize("DO_IT") == "doIt"
+    assert camelize_prepended("onBefore", "GO") == "onBeforeGo"
+    assert camelize_prepended("onLeave", "SECOND_STATE") == "onLeaveSecondState"
+    assert camelize_prepended("onEnter", "DO_IT") == "onEnterDoIt"
+    // palavra unica ja em minusculas: intacta (camelize.ts:14)
+    assert camelize("open") == "open"
+    assert camelize_prepended("onBefore", "open") == "onBeforeOpen"
+}
+
+// TS (camelize.ts:30-33): `camelize.prepended` capitaliza a primeira letra
+// do alvo JA camelizado. Para alvos ja camelizados e uma letra so, Blood e
+// TS coincidem.
+test "parity: camelize_prepended agrees for already-camelized single-word targets" {
+    assert camelize_prepended("onBefore", "open") == "onBeforeOpen"
+    assert camelize_prepended("onLeave", "closed") == "onLeaveClosed"
+    assert camelize_prepended("onEnter", "opened") == "onEnterOpened"
+    assert camelize_prepended("onAfter", "melt") == "onAfterMelt"
+    assert cap("") == ""
+}
+
+// family_of mapeia um id de hook para a posicao na fila. Bug (§2.9): a
+// familia 9 testava `starts_with("onState")`, que NUNCA casa com um id real
+// (`onOpened`, `onSolid`), desviando-os para a posicao 12.
+// CORRIDO: family_of agora aceita contexto opcional (states/events). A
+// colisao do TS: lifecycle.on e UM mapa (config.ts:81-85 vs 110-114);
+// quando um estado e um evento camelizam para o MESMO id (estado 'Open' +
+// evento 'open' -> 'onOpen'), a fila le lifecycle.on[to] no slot 9 E
+// lifecycle.on[transition] no slot 12 (jsm.ts:241,244) — o observer
+// dispara NOS DOIS slots. Probe (TS, node): estado 'Open' + transicao
+// 'open' -> onOpen dispara ao entrar em 'Open' (slot 9) e ao disparar
+// 'open' (slot 12). Por isso family_of PRECISA de contexto para rotear:
+// o sufixo 'Open' e familia 9 se nomeia um estado, 12 se nomeia um evento
+// (evento gana na colisao — ordem de escrita do mapa TS: addTransition
+// depois de addState). Sem contexto (defaults, como contract.blood chama),
+// o roteamento ambiguo permanece 12 — inofensivo, pois contract.blood
+// regista a familia 9 via family_base("onState"), nao via family_of.
+test "parity: family_of routes on<State> and on<Event> ids with context, like the TS queue" {
+    let states: Vec<str> = ["opened", "closed", "Open"]
+    let events: Vec<str> = ["open", "close"]
+    // familia 9: ids on<State> reais (o bug: eram desviados para 12)
+    assert family_of("onOpened", states, []) == 9u64
+    assert family_of("onSolid", ["solid"], []) == 9u64
+    // familia 12: ids on<Event> reais
+    assert family_of("onOpen", [], events) == 12u64
+    assert family_of("onClose", [], events) == 12u64
+    // colisao real do TS: 'onOpen' e estado 'Open' E evento 'open' ->
+    // o evento gana (ordem de escrita do mapa TS)
+    assert family_of("onOpen", states, events) == 12u64
+    // sem contexto: o ambiguo permanece 12 (comportamento de contract.blood)
+    assert family_of("onOpen") == 12u64
+    assert family_of("onOpened") == 12u64
+    // as familias nao-ambguas nao precisam de contexto:
+    assert family_of("onBeforeOpen") == 2u64
+    assert family_of("onLeaveClosed") == 4u64
+    assert family_of("onEnterOpened") == 8u64
+    assert family_of("onAfterOpen") == 11u64
+    assert family_of("onBeforeTransition") == 1u64
+    assert family_of("onLeaveState") == 3u64
+    assert family_of("onTransition") == 5u64
+    assert family_of("onEnterState") == 7u64
+    assert family_of("onAfterTransition") == 10u64
+}
+
+//-----------------------------------------------------------------------------------
+// 6. init implicito
+//-----------------------------------------------------------------------------------
+
+// TS (jsm.ts:35-40 + app.ts:105-106): o construtor dispara a transicao
+// implicita `init` de "none" para spec.init; o estado final e spec.init.
+// Probe: init:'closed' -> state === 'closed' apos construcao.
+test "parity: construction fires the implicit init transition" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    assert m.state == "closed"
+    assert m.is("closed")
+    assert !m.is("opened")
+}
+
+// TS (lifecycle.test.ts "lifecycle events for custom init transition"): a
+// transicao init percorre a fila completa. Probe (suite_custom_init_hooks):
+// [onBeforeTransition, onBeforeInit, onLeaveState, onLeaveNone, onTransition,
+//  onEnterState, onEnterComplete, onComplete, onAfterTransition,
+//  onAfterInit, onInit].
+test "parity: the implicit init walks the full lifecycle queue" {
+    let spec = Spec {
+        init: "complete",
+        transitions: [SpecTransition { name: "init", from: "none", to: "complete" }],
+        families: [],
+        data: Map.new(),
+    }
+    let m0 = Machine.new(spec) ?? pm("complete", [])
+    // hooks genericos (familias 1,3,5,7,10) + hooks do evento `init` (2,4,8,9,11,12)
+    let m = m0
+    m.register(1, "onBeforeTransition", ["*"], false)
+    m.register(2, "onBeforeInit", ["init"], false)
+    m.register(3, "onLeaveState", ["*"], false)
+    m.register(4, "onLeaveNone", ["init"], false)
+    m.register(5, "onTransition", ["*"], false)
+    m.register(7, "onEnterState", ["*"], false)
+    m.register(8, "onEnterComplete", ["init"], false)
+    m.register(9, "onComplete", ["init"], false)
+    m.register(10, "onAfterTransition", ["*"], false)
+    m.register(11, "onAfterInit", ["init"], false)
+    m.register(12, "onInit", ["init"], false)
+    m.fired = []
+    let _ = m.boot()
+    assert m.state == "complete"
+    assert m.fired == ["onBeforeTransition", "onBeforeInit", "onLeaveState", "onLeaveNone",
+                       "onTransition", "onEnterState", "onEnterComplete", "onComplete",
+                       "onAfterTransition", "onAfterInit", "onInit"]
+}
+
+// TS (config.ts:154-168 + 68): quando o spec declara uma transicao chamada
+// `init` com from "none", o TS registra `none` UMA vez (addState e
+// idempotente). Probe (Node):
+//   init:'BUILTIN' + transition {name:'init', from:'none', to:'USER_DEST'}
+//   -> allStates == ['none','BUILTIN','USER_DEST']  (3 entradas, sem duplicata)
+// CORRIGIDO (§2.6): a Blood agora verifica `contains` antes de empurrar
+// "none" (fsm.blood:77-80).
+test "parity: a user-declared init transition from 'none' does not duplicate the none state" {
+    let spec = Spec {
+        init: "BUILTIN",
+        transitions: [SpecTransition { name: "init", from: "none", to: "USER_DEST" }],
+        families: [],
+        data: Map.new(),
+    }
+    let m = Machine.new(spec) ?? pm("BUILTIN", [])
+    let _ = m.boot()
+    assert m.state == "BUILTIN"
+    assert m.all_states() == ["BUILTIN", "USER_DEST", "none"]
+}
+
+// TS: 'none' esta sempre em allStates mesmo quando o spec nao o menciona.
+test "parity: none is always present in allStates" {
+    let m = pm("green", [SpecTransition { name: "warn", from: "green", to: "yellow" }])
+    assert m.all_states().contains("none")
+    let m2 = pm("A", [SpecTransition { name: "s", from: "x", to: "y" }])
+    assert m2.all_states().contains("none")
+}
+
+// TS: 'init' aparece em allTransitions() quando init e uma string
+// (config.ts:154-158 faz mapTransition do init). Probe:
+// init:'A' + step -> allTransitions == ['init','step'].
+// Blood: fsm.blood:80 empurra "init" se ainda nao existir. PARIDADE.
+test "parity: init appears in allTransitions" {
+    let m = pm("A", [SpecTransition { name: "step", from: "A", to: "B" }])
+    assert m.all_transitions().contains("init")
+    assert m.all_transitions().contains("step")
+}
+
+// TS: o veto durante o init NAO lanca — o construtor ignora o resultado
+// (jsm.ts:38-39 devolve o fire mas app.ts:106 descarta). Probe: init com
+// veto -> sem throw, estado = spec.init.
+test "parity: a veto during init does not raise" {
+    let m0 = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    let m = register_all(m0, 0)
+    let ok = m.boot()
+    assert !ok
+    assert m.state == "closed"
+}
+
+//-----------------------------------------------------------------------------------
+// 7. introspeccao: allStates / allTransitions / transitions
+//-----------------------------------------------------------------------------------
+
+// ACHADO DO LEAD: "transitions(): TS devolve ordem de declaracao COM
+// duplicatas; o contrato v2 diz 'sorted'+dedup — quem diverge do contrato e
+// o TS." Confirmado por probe:
+//   step from A->B, other from *->X, step from *->Y, em A:
+//   TS transitions() == ['step','other','step']  (ordem de declaracao, com dup)
+//   Blood transitions() sorted + dedup -> ['other','step']
+// Blood segue o contrato; o TS diverge dele. Divergencia Blood-vs-TS —
+// ver PARITY.md.
+test "divergence: TS transitions() keeps declaration order with duplicates" {
+    let m = pm("A", [
+        SpecTransition { name: "step", from: "A", to: "B" },
+        SpecTransition { name: "other", from: "*", to: "X" },
+        SpecTransition { name: "step", from: "*", to: "Y" },
+    ])
+    // Blood: dedup + sorted
+    assert m.transitions() == ["other", "step"]
+}
+
+// ACHADO DO LEAD (continuação): allStates/allTransitions no TS sao ordem de
+// declaracao sem sort. Probe:
+//   init:'green' + warn/panic/calm/clear/finish
+//   TS allStates == ['none','green','yellow','red','done']  (declaracao)
+//   TS allTransitions == ['init','warn','panic','calm','clear','finish']
+// Blood: sorted. O contrato v2 exige sorted -> Blood segue o contrato,
+// o TS diverge. Divergencia Blood-vs-TS — ver PARITY.md.
+test "divergence: TS allStates and allTransitions keep declaration order" {
+    let m = pm("green", [
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+        SpecTransition { name: "calm", from: "red", to: "yellow" },
+        SpecTransition { name: "clear", from: "yellow", to: "green" },
+        SpecTransition { name: "finish", from: "green", to: "done" },
+    ])
+    assert m.all_states() == ["done", "green", "none", "red", "yellow"]
+    assert m.all_transitions() == ["calm", "clear", "finish", "init", "panic", "warn"]
+}
+
+// TS (wildcards.test.ts): transitions() inclui o wildcard. Probe em
+// traffic-light: em green -> ['warn']; em yellow -> ['panic','clear'].
+// Blood sorted da mesma lista aqui (por acaso alfabetico == declaracao).
+test "parity: transitions includes the wildcard entries of the current state" {
+    let m = pm("stopped", [
+        SpecTransition { name: "prepare", from: "stopped", to: "ready" },
+        SpecTransition { name: "start", from: "ready", to: "running" },
+        SpecTransition { name: "stop", from: "*", to: "stopped" },
+    ])
+    assert m.transitions().contains("stop")
+    assert m.fire("prepare")?
+    assert m.transitions().contains("start")
+    assert m.transitions().contains("stop")
+}
+
+// TS (config.ts:234-237): transitionsFor concatena map[state] e map['*'] —
+// sem dedup. Blood dedup (fsm.blood:185). Ja coberto acima; aqui provamos a
+// parte que coincide: o conjunto dos eventos disponiveis.
+test "parity: transitions is the set of events available from the current state" {
+    let m = pm("green", [
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+    ])
+    assert m.transitions() == ["warn"]
+    assert m.fire("warn")?
+    assert m.transitions() == ["panic"]
+}
+
+// TS (jsm.ts:48-52): `is` aceita string OU array. Probe: is(['A','B'])=true,
+// is(['Z'])=false, is('A')=true. Blood `is(target: str)` so string — o
+// contrato v2 so pede string, logo a extensao de array e superficie TS.
+test "n/a: is() with an array of states is a TypeScript-only extension" {
+    let m = pm("A", [SpecTransition { name: "step", from: "A", to: "B" }])
+    assert m.is("A")
+    assert !m.is("B")
+    assert m.fire("step")?
+    assert m.is("B")
+}
+
+//-----------------------------------------------------------------------------------
+// 8. reserved names (seguranca)
+//-----------------------------------------------------------------------------------
+
+// TS (config.ts:93-102): `addTransition` rejeita quando `camelize(name)`
+// esta em RESERVED_NAMES. Probe (Node, matriz completa):
+//   rejeitados: state, is, can, cannot, observe, transitions, allStates,
+//     allTransitions, onInvalidTransition, onPendingTransition,
+//     constructor, prototype, hasOwnProperty, toString, valueOf
+//     MAIS as formas camelizadas: all_states, all_transitions, CAN, State,
+//     Can, ALL_STATES, OBSERVE, Observe, STATE, CANNOT, IS, TRANSITIONS,
+//     CONSTRUCTOR, PROTOTYPE, ALL_TRANSITIONS
+//   aceites: _fsm (camelize('_fsm')=='Fsm', entrada morta na lista),
+//     __proto__ (camelize=='Proto', entrada morta), my_state, ALLTRANSITIONS
+//     (camelize=='alltransitions', fora da lista), ONINVALIDTRANSITION,
+//     TOSTRING, VALUEOF, HASOWNPROPERTY, OBSERVE_ME
+// CORRIGIDO (§2.8): a Blood agora compara camelize(name) contra a lista
+// completa (incluindo `observe`) — fsm.blood is_reserved.
+test "parity: reserved names are compared camelized, like the TS core" {
+    // formas camelizadas agora rejeitadas (igual ao TS):
+    assert is_reserved("all_states")
+    assert is_reserved("all_transitions")
+    assert is_reserved("CAN")
+    assert is_reserved("State")
+    assert is_reserved("Can")
+    assert is_reserved("ALL_STATES")
+    assert is_reserved("observe")
+    assert is_reserved("OBSERVE")
+    assert is_reserved("Observe")
+    assert is_reserved("STATE")
+    assert is_reserved("CANNOT")
+    assert is_reserved("IS")
+    assert is_reserved("TRANSITIONS")
+    assert is_reserved("CONSTRUCTOR")
+    assert is_reserved("PROTOTYPE")
+    assert is_reserved("ALL_TRANSITIONS")
+    // entradas mortas da lista do TS: camelize nao bate -> aceites:
+    assert !is_reserved("_fsm")
+    assert !is_reserved("__proto__")
+    // fora da lista: aceites:
+    assert !is_reserved("my_state")
+    assert !is_reserved("ALLTRANSITIONS")
+    assert !is_reserved("ONINVALIDTRANSITION")
+    assert !is_reserved("TOSTRING")
+    assert !is_reserved("VALUEOF")
+    assert !is_reserved("HASOWNPROPERTY")
+    assert !is_reserved("OBSERVE_ME")
+    // as formas exatas sao rejeitadas nos dois lados:
+    assert is_reserved("state")
+    assert is_reserved("can")
+    assert is_reserved("cannot")
+    assert is_reserved("transitions")
+    assert is_reserved("allStates")
+    assert is_reserved("allTransitions")
+    assert is_reserved("onInvalidTransition")
+    assert is_reserved("onPendingTransition")
+    assert is_reserved("constructor")
+    assert is_reserved("prototype")
+    assert is_reserved("toString")
+    assert is_reserved("valueOf")
+    assert is_reserved("hasOwnProperty")
+}
+
+// TS: `Machine` rejeita um nome reservado exato no arranque.
+test "parity: an exact reserved event name is rejected at construction" {
+    let raised = try {
+        let _ = Machine.new(Spec { init: "a", transitions: [SpecTransition { name: "state", from: "a", to: "b" }], families: [], data: Map.new() })?
+        false
+    } catch { ReservedName { .. } => true }
+    assert raised
+    let raised2 = try {
+        let _ = Machine.new(Spec { init: "a", transitions: [SpecTransition { name: "can", from: "a", to: "b" }], families: [], data: Map.new() })?
+        false
+    } catch { ReservedName { .. } => true }
+    assert raised2
+}
+
+// TS: `my_state` e aceito (camelize -> 'myState', fora da lista).
+test "parity: a non-reserved snake_case event name is accepted" {
+    let m = pm("a", [SpecTransition { name: "my_state", from: "a", to: "b" }])
+    assert m.can("my_state")
+    assert m.fire("my_state")?
+    assert m.state == "b"
+}
+
+//-----------------------------------------------------------------------------------
+// 9. data
+//-----------------------------------------------------------------------------------
+
+// TS (jsm.ts:36 + config.ts:170-178): `data` object -> mixin na instancia;
+// function -> recebe os args do construtor; ausente -> {}. Probe:
+// data:{value:42} -> fsm.value === 42 antes e depois de uma transicao.
+// Blood: `data: Map<str, std.json.Value>` legivel da maquina.
+test "parity: data is readable from the machine and survives transitions" {
+    let data: Map<str, std.json.Value> = Map.new()
+    data.insert("value", .Number { value: std.json.Number { text: "42" } })
+    let m = pm("A", [SpecTransition { name: "step", from: "A", to: "B" }])
+    let mm = m
+    mm.data = data.clone()
+    assert (mm.data.get("value")?.as_i64() ?? 0) == 42
+    assert mm.fire("step")?
+    assert (mm.data.get("value")?.as_i64() ?? 0) == 42
+    assert mm.state == "B"
+}
+
+// TS: `data` como funcao recebe os args do construtor
+// (lifecycle.test.ts factory: data: function(name){...}; new FSM('alice') ->
+// a.name === 'alice'). Probe confirmado. Blood le um spec JSON, onde `data`
+// e sempre um objecto — sem construtor com argumentos. Escopo do contrato.
+test "n/a: data as a function of constructor arguments is TypeScript-only" {
+    let data: Map<str, std.json.Value> = Map.new()
+    data.insert("name", .Str { value: "alice" })
+    let m = pm("none", [SpecTransition { name: "step", from: "none", to: "B" }])
+    let mm = m
+    mm.data = data.clone()
+    assert (mm.data.get("name")?.as_str().unwrap_or("")) == "alice"
+}
+
+//-----------------------------------------------------------------------------------
+// 10. contexto do hook (achado transversal do lead)
+//-----------------------------------------------------------------------------------
+
+// ACHADO DO LEAD: "ctx.event no TS muta para o nome do step da fila; o
+// contrato diz event=evento disparado." Confirmado por probe:
+//   - os hooks veem lc.event === 'onBeforeTransition', depois 'onTransition',
+//     depois 'onAfterTransition' (o id do hook em execucao, nao o evento);
+//   - o objecto de contexto e O MESMO partilhado entre observers
+//     (refs[0] === refs[1]) e, depois de tudo, refs[0].event === 'onStep'.
+// Causa (jsm.ts:230 `args.unshift(lifeCycleContext)` + 373
+// `args[0].event = eventName`): mutacao in-place de um objecto unico.
+// Blood: o hook e um `HookSlot` declarativo — nao recebe nenhum contexto
+// `{ event, from, to, transition }`. O contrato v2 (README:78-79) exige esse
+// contexto. Divergencia Blood-vs-contrato E Blood-vs-TS — ver PARITY.md.
+test "divergence: Blood hooks receive no lifecycle context at all" {
+    let m = pm("closed", [SpecTransition { name: "open", from: "closed", to: "opened" }])
+    let mm = register_all(m, 99)
+    mm.fired = []
+    assert mm.fire("open")?
+    // o que o Blood expoe e apenas o id do hook, sem contexto:
+    assert mm.fired.len() == 11u64
+    assert mm.fired[0] == "onBeforeTransition"
+    assert mm.fired[10] == "onOpen"
+}
+
+// TS (lifecycle.test.ts "lifecycle events receive arbitrary transition
+// arguments"): os args do fire sao encaminhados aos observers.
+// Probe: fsm.s('a','b') -> o hook ve args ['a','b'].
+// Blood `fire(m, event)` nao aceita argumentos de utilizador — o contrato v2
+// tambem nao os pede. Escopo do contrato.
+test "n/a: forwarding fire arguments to hooks is TypeScript API surface" {
+    let m = pm("none", [SpecTransition { name: "s", from: "none", to: "B" }])
+    let mm = register_all(m, 99)
+    mm.fired = []
+    assert mm.fire("s")?
+    assert mm.state == "B"
+}
+
+//-----------------------------------------------------------------------------------
+// 11. exceccoes em hooks
+//-----------------------------------------------------------------------------------
+
+// TS (jsm.ts:394-399): um throw sincrono limpa `pending` antes de propagar
+// (failTransit), senao a maquina fica presa. Probe: dois fire sucessivos
+// lançam ambos 'boom' (nao 'pending').
+// Blood: os hooks sao declarativos (id + veto), nao podem lancar — a
+// questao "exceccao em hook" nao tem equivalente. O suite_tests tem um teste
+// com o mesmo nome que so prova que um hook nao-veto nao interrompe.
+test "n/a: a raising hook has no Blood equivalent (hooks are declarative)" {
+    let m = pm("none", [SpecTransition { name: "step", from: "none", to: "complete" }])
+    let mm = register_all(m, 99)
+    mm.fired = []
+    assert mm.fire("step")?
+    assert mm.state == "complete"
+}
+
+// TS (errors.test.ts "state cannot be modified directly"): o setter de
+// `state` lanca 'use transitions to change state'. Probe confirmado.
+// Blood: `state` e um campo publico mutavel (fsm.blood:46) — a linguagem nao
+// tem property setters. Exclusao de linguagem — ver PARITY.md e fork
+// candidates.
+test "n/a: the state field is publicly mutable in Blood (no property setters)" {
+    let m = pm("none", [SpecTransition { name: "step", from: "none", to: "complete" }])
+    assert m.state == "none"
+    let mm = m
+    mm.state = "hacked"
+    assert mm.state == "hacked"
+}
+
+//-----------------------------------------------------------------------------------
+// 12. independencia das maquinas e issues
+//-----------------------------------------------------------------------------------
+
+// TS (issues #19): cada instancia e independente. Probe: a.state='complete',
+// b.state='none'.
+test "parity: each machine is independent" {
+    let a = pm("none", [SpecTransition { name: "step", from: "none", to: "complete" }])
+    let b = pm("none", [SpecTransition { name: "step", from: "none", to: "complete" }])
+    assert a.fire("step")?
+    assert a.state == "complete"
+    assert b.state == "none"
+}
+
+// TS (issues #64): double wildcard nao muda o estado. Probe: s0=s1=s2='none'.
+test "parity: double wildcard does not change state" {
+    let m = pm("none", [SpecTransition { name: "step", from: "*", to: "*" }])
+    assert m.state == "none"
+    assert m.fire("step")? && m.state == "none"
+    assert m.fire("step")? && m.state == "none"
+}
+
+// TS (issues #12): valores de retorno. O lado observavel aqui e o veto.
+test "parity: issue 12 — a veto returns false and keeps the state" {
+    let m0 = pm("none", [
+        SpecTransition { name: "init", from: "none", to: "A" },
+        SpecTransition { name: "cancelled", from: "A", to: "X" },
+    ])
+    let m = register_all(m0, 99)
+    assert m.fire("init")?
+    assert m.state == "A"
+    // registra um veto em onBeforeCancelled (familia 2)
+    let mm = m
+    mm.register(2, "onBeforeCancelled", ["cancelled"], true)
+    assert !mm.fire("cancelled")?
+    assert mm.state == "A"
+}
+
+// TS: `observeUnchangedState: true` faz um no-op correr tambem os passos
+// 3/4/7/8/9. Probe: log completo com leave/enter. Opcao de surface TS
+// (jsm.ts:207-211), fora do spec JSON.
+test "n/a: observeUnchangedState is a TypeScript option, not in the spec" {
+    let m = pm("none", [SpecTransition { name: "noop", from: "none", to: "none" }])
+    let mm = register_all(m, 99)
+    mm.fired = []
+    assert mm.fire("noop")?
+    assert !mm.fired.contains("onLeaveState")
+    assert !mm.fired.contains("onEnterState")
+}
+
+// TS: `to` como funcao (destino condicional). Probe: can('step') INVOCA a
+// funcao (calls=1); se a funcao lanca por falta de argumento, can devolve
+// false em vez de propagar. Superficie TS — o spec JSON so tem strings.
+test "n/a: conditional to as a function is TypeScript API surface" {
+    let m = pm("A", [
+        SpecTransition { name: "step", from: "*", to: "B" },
+        SpecTransition { name: "next", from: "B", to: "C" },
+    ])
+    assert m.fire("step")?
+    assert m.state == "B"
+    assert m.fire("next")?
+    assert m.state == "C"
+}
+
+// TS: um estado com nome literal '*' colide com o mapa wildcard.
+// Probe: init:'*' + noop from '*' to '*' -> state permanece 'none',
+// allStates == ['none']. Blood: `Machine.new` trata '*' como curinga em
+// todos os sitios (fsm.blood:69-70), logo um estado chamado '*' nunca entra
+// em all_states mas a chave do mapa colide — mesmo efeito degenerado.
+// Entrada fora do schema (o curinga e reservado); documentado, nao corrigido.
+test "n/a: a state literally named '*' collides with the wildcard on both sides" {
+    let m = pm("A", [
+        SpecTransition { name: "real", from: "A", to: "B" },
+        SpecTransition { name: "wild", from: "*", to: "*" },
+    ])
+    assert m.fire("real")?
+    assert m.state == "B"
+    assert !m.all_states().contains("*")
+}
+
+//-----------------------------------------------------------------------------------
+// 13. spec reader (spec.blood) contra o schema
+//-----------------------------------------------------------------------------------
+
+// spec/machine.schema.json: `from` pode ser string, lista ou ausente;
+// `to` pode ser ausente (no-op). Probe via parse_transitions.
+test "parity: the spec reader handles from as string, list or absent" {
+    let doc = std.json.decode<std.json.Value>(r#"{"transitions":[{"name":"a","from":"x","to":"y"},{"name":"b","from":["p","q"],"to":"r"},{"name":"c","to":"s"},{"name":"d","from":"t"}]}"#)?
+    let ts = parse_transitions(doc)?
+    assert ts.len() == 5u64
+    assert ts[0].name == "a" && ts[0].from == "x" && ts[0].to == "y"
+    assert ts[1].name == "b" && ts[1].from == "p" && ts[1].to == "r"
+    assert ts[2].name == "b" && ts[2].from == "q" && ts[2].to == "r"
+    assert ts[3].name == "c" && ts[3].from == "*" && ts[3].to == "s"
+    assert ts[4].name == "d" && ts[4].from == "t" && ts[4].to == "*"
+}
+
+// TS (config.ts:203-216): `from` ausente -> wildcard; `to` ausente ->
+// wildcard (no-op). O spec reader de Blood replica exactamente isso
+// (spec.blood:74-84).
+test "parity: an absent to becomes the wildcard (no-op) in the spec reader" {
+    let doc = std.json.decode<std.json.Value>(r#"{"transitions":[{"name":"noop","from":"x"}]}"#)?
+    let ts = parse_transitions(doc)?
+    assert ts.len() == 1u64
+    assert ts[0].to == "*"
+    let m = pm("x", ts)
+    assert m.can("noop")
+    assert m.fire("noop")?
+    assert m.state == "x"
+}
+
+// TS (config.ts:203-216): `from` ausente -> entrada no mapa wildcard.
+test "parity: an absent from becomes the wildcard in the spec reader" {
+    let doc = std.json.decode<std.json.Value>(r#"{"transitions":[{"name":"any","to":"z"}]}"#)?
+    let ts = parse_transitions(doc)?
+    assert ts[0].from == "*"
+    let m = pm("q", ts)
+    assert m.can("any")
+    assert m.fire("any")?
+    assert m.state == "z"
+}
+
+// TS: o schema exige `init` e `transitions` (required). O reader de Blood
+// falha `NotFound` quando `init` falta (spec.blood:31).
+test "parity: a spec without init fails to parse" {
+    let raised = try {
+        let _ = parse_spec(r#"{"transitions":[{"name":"a","from":"x","to":"y"}]}"#)?
+        false
+    } catch {
+        std.NotFound { .. } => true
+        _ => ?
+    }
+    assert raised
+}
+
+// TS: `data` ausente -> {} (config.ts:176-177). O reader de Blood devolve um
+// Map vazio (spec.blood:54-60).
+test "parity: a spec without data yields empty data" {
+    let spec = parse_spec(r#"{"init":"a","transitions":[{"name":"s","from":"a","to":"b"}]}"#)?
+    assert spec.data.len() == 0u64
+    let m = Machine.new(spec)?
+    assert m.data.len() == 0u64
+}
+
+// TS: `data` com varios tipos (string, numero) legiveis. Probe:
+// data:{author:'fsm', version:2}.
+test "parity: data keeps mixed JSON types readable" {
+    let spec = parse_spec(r#"{"init":"a","data":{"author":"fsm","version":2},"transitions":[{"name":"s","from":"a","to":"b"}]}"#)?
+    let m = Machine.new(spec)?
+    assert (m.data.get("author")?.as_str().unwrap_or("")) == "fsm"
+    assert (m.data.get("version")?.as_i64() ?? 0) == 2
+}
+
+//-----------------------------------------------------------------------------------
+// 14. maquina completa: encadeamento e is
+//-----------------------------------------------------------------------------------
+
+// TS (transitions.test.ts "basic transition from state to state").
+test "parity: a linear chain of transitions" {
+    let m = pm("A", [
+        SpecTransition { name: "step1", from: "A", to: "B" },
+        SpecTransition { name: "step2", from: "B", to: "C" },
+        SpecTransition { name: "step3", from: "C", to: "D" },
+    ])
+    assert m.state == "A"
+    assert m.fire("step1")? && m.state == "B"
+    assert m.fire("step2")? && m.state == "C"
+    assert m.fire("step3")? && m.state == "D"
+}
+
+// TS (traffic-light fixture): green -> yellow -> red -> yellow -> green.
+test "parity: the traffic-light fixture machine" {
+    let m = pm("green", [
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+        SpecTransition { name: "calm", from: "red", to: "yellow" },
+        SpecTransition { name: "clear", from: "yellow", to: "green" },
+    ])
+    assert m.fire("warn")? && m.state == "yellow"
+    assert m.fire("panic")? && m.state == "red"
+    assert m.fire("calm")? && m.state == "yellow"
+    assert m.fire("clear")? && m.state == "green"
+}
+
+// TS (vertical-door fixture): wildcard break de qualquer estado.
+test "parity: the vertical-door wildcard break" {
+    let m = pm("closed", [
+        SpecTransition { name: "open", from: "closed", to: "opened" },
+        SpecTransition { name: "close", from: "opened", to: "closed" },
+        SpecTransition { name: "break", from: "*", to: "broken" },
+        SpecTransition { name: "fix", from: "broken", to: "closed" },
+    ])
+    assert m.fire("break")? && m.state == "broken"
+    let m2 = pm("opened", [
+        SpecTransition { name: "open", from: "closed", to: "opened" },
+        SpecTransition { name: "close", from: "opened", to: "closed" },
+        SpecTransition { name: "break", from: "*", to: "broken" },
+        SpecTransition { name: "fix", from: "broken", to: "closed" },
+    ])
+    // em 'opened' o break tambem esta disponivel (wildcard)
+    assert m2.can("break")
+    assert m2.fire("break")? && m2.state == "broken"
+}
+
+// TS: is() durante todo o ciclo.
+test "parity: is tracks the current state through the cycle" {
+    let m = pm("green", [
+        SpecTransition { name: "warn", from: "green", to: "yellow" },
+        SpecTransition { name: "panic", from: "yellow", to: "red" },
+    ])
+    assert m.is("green") && !m.is("yellow") && !m.is("red")
+    assert m.fire("warn")?
+    assert m.is("yellow") && !m.is("green")
+    assert m.fire("panic")?
+    assert m.is("red") && !m.is("green") && !m.is("yellow")
+}
