@@ -5,6 +5,26 @@ not only the contract fixtures, but the full breadth of the TypeScript core's
 generic semantics. The TypeScript suite (`ts/test/`) is the origin; each
 other language mirrors it as closely as its idiom allows.
 
+## Parity principle: behaviour, not syntax
+
+Ports must be **behaviourally equivalent** to the TypeScript core, not
+syntactically identical. The FSM must execute CORRECTLY in every language;
+the same surface syntax is not required.
+
+- Where the core camelizes hook ids, a port may adapt to the language's own
+  naming (underscores, kebab-case, case-insensitive maps, ...) as long as
+  the observable behaviour is equivalent: the same hook fires for the same
+  event/state, the same collisions resolve the same way.
+- Where the language cannot express something (no closures-with-capture, no
+  dynamic dispatch, no prototype chain), the port adapts: an alternative
+  mechanism with equivalent observable semantics, or a documented
+  exception in this file (never a silent skip).
+- What MUST stay identical everywhere: transition resolution (state-specific
+  beats wildcard), the 12-position lifecycle order, halt semantics (which
+  positions leave the state unchanged, only strict `false` vetoes),
+  invalid-transition errors without state change, no-op transitions,
+  wildcards, and hook-exception propagation.
+
 ## Parity rules
 
 The TS suite has three tiers:

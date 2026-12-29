@@ -78,6 +78,13 @@ Hook ids camelize the target: event `open` → `onBeforeOpen`; state `closed`
 map lists the events they apply to (`"*"` matches any event, or an explicit
 list).
 
+> Ports adapt, they do not copy: the requirement is behavioural equivalence,
+> not identical syntax (see `contracts/SUITE.md` § "Parity principle"). A
+> port whose language has a different naming convention may map event/state
+> names to hook ids with its own scheme, provided the same hook fires for
+> the same event/state and name collisions resolve the same way. The TS
+> camelize algorithm is the reference when a port chooses to mirror it.
+
 **Init transition**: the machine's construction fires an implicit `init`
 transition (from a pseudo-state to `spec.init`). Hooks whose event lists do
 not include `init` never fire during construction — fixtures should list
