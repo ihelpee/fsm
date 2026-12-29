@@ -115,6 +115,21 @@ def test_contract(name, fixture):
             for hook_id in case["notRun"]:
                 assert hook_id not in fired, f"{name} halted {i}: {hook_id} ran despite veto"
 
+    # github issue #17: exceptions raised inside lifecycle hooks propagate
+    # to the caller (not swallowed). Before the state-change step the state
+    # is unchanged; after it, the state has already changed.
+    for i, case in enumerate(expect.get("exceptions", [])):
+        machine = build(fixture)
+
+        def boom(ctx):
+            raise RuntimeError("boom")
+
+        machine.observe(case["hook"], boom)
+        setup(machine, case["setup"])
+        with pytest.raises(RuntimeError):
+            machine.fire(case["event"])
+        assert machine.state == case["state"], f"{name} exception {i}: state"
+
 
 def test_transitions_sorted():
     machine = Machine(

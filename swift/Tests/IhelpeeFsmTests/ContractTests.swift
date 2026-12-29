@@ -318,6 +318,37 @@ final class ContractTests: XCTestCase {
         }
     }
 
+    func testExceptionsPropagate() throws {
+        // github issue #17: exceptions raised inside lifecycle hooks
+        // propagate to the caller (they are not swallowed). A throw before
+        // the state-change step (6) leaves the state unchanged; after it,
+        // the state has already changed. Same block as
+        // python/tests/test_contract.py; the throwing-hook pattern follows
+        // SuiteTests.testHookErrorPropagates (observe after construction,
+        // XCTAssertThrowsError on fire, then the state assertion).
+        struct HookError: Error {}
+        for (name, fixture) in loadFixtures() {
+            guard let entries = expectDict(fixture)["exceptions"] as? [[String: Any]] else { continue }
+            guard let spec = fixture["spec"] as? [String: Any] else { continue }
+            for (i, entry) in entries.enumerated() {
+                let setupEvents = entry["setup"] as? [String] ?? []
+                let event = entry["event"] as? String ?? ""
+                let hook = entry["hook"] as? String ?? ""
+                let expectedState = entry["state"] as? String ?? ""
+                let machine = try Machine(spec: spec)
+                machine.observe(hookID: hook) { _ in throw HookError() }
+                try setup(machine, setupEvents)
+                XCTAssertThrowsError(
+                    try machine.fire(event),
+                    "\(name) exception \(i): fire(\(event)) did not propagate the hook exception"
+                ) { error in
+                    XCTAssertTrue(error is HookError, "\(name) exception \(i): expected the hook error, got \(error)")
+                }
+                XCTAssertEqual(machine.state, expectedState, "\(name) exception \(i): state")
+            }
+        }
+    }
+
     func testInvalidSpec() {
         XCTAssertThrowsError(try Machine(spec: ["init": "", "transitions": []]))
     }

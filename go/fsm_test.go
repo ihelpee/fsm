@@ -44,6 +44,13 @@ type haltedCase struct {
 	NotRun []string `json:"notRun"`
 }
 
+type exceptionCase struct {
+	Setup []string `json:"setup"`
+	Event string   `json:"event"`
+	Hook  string   `json:"hook"`
+	State string   `json:"state"`
+}
+
 type fixtureExpect struct {
 	InitialState string                 `json:"initialState"`
 	Data         map[string]interface{} `json:"data"`
@@ -51,6 +58,7 @@ type fixtureExpect struct {
 	Invalid      []contractCase         `json:"invalid"`
 	Lifecycle    []lifecycleCase        `json:"lifecycle"`
 	Halted       []haltedCase           `json:"halted"`
+	Exceptions   []exceptionCase        `json:"exceptions"`
 }
 
 type fixture struct {
@@ -200,6 +208,33 @@ func TestContract(t *testing.T) {
 				}
 				if c.Event == "nonexistent" && m.Can(c.Event) {
 					t.Fatalf("can(%q) = true for unknown event", c.Event)
+				}
+			})
+		}
+
+		// Issue #17: exceptions raised inside lifecycle hooks propagate to
+		// the caller (not swallowed). In Go the idiom is panic (see
+		// TestHookPanicIsNotSwallowed in suite_test.go): the panic escapes
+		// Fire untouched. Before the state-change step the state is
+		// unchanged; after it, the state has already changed. The observer
+		// is registered after construction because the implicit init
+		// transition already ran inside New.
+		for i, c := range f.Expect.Exceptions {
+			c := c
+			t.Run(f.Name+"/exception_"+itoa(i), func(t *testing.T) {
+				m := build(t, f)
+				m.Observe(c.Hook, func(lc Lifecycle) interface{} { panic("boom") })
+				setup(t, m, c.Setup)
+				var recovered interface{}
+				func() {
+					defer func() { recovered = recover() }()
+					m.Fire(c.Event)
+				}()
+				if recovered != "boom" {
+					t.Fatalf("recovered = %v, want \"boom\" (exception must propagate)", recovered)
+				}
+				if m.State() != c.State {
+					t.Fatalf("state = %q, want %q", m.State(), c.State)
 				}
 			})
 		}

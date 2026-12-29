@@ -13,6 +13,14 @@ import org.junit.jupiter.api.TestFactory
 import kotlin.test.Test as JTest
 
 /**
+ * The exception a throwing lifecycle hook raises in the contract runner's
+ * `exceptions` block (issue #17). A dedicated type keeps
+ * [kotlin.test.assertFailsWith] precise: it only matches the hook's throw,
+ * never an unrelated engine failure.
+ */
+private class HookBoom : RuntimeException("boom")
+
+/**
  * Contract runner v2: every fixture in spec/examples/ must pass the same
  * behaviour for every implementation. Contract v2 is documented in
  * contracts/README.md.
@@ -239,6 +247,35 @@ class ContractTest {
                     }
                 )
             }
+        }
+
+        // github issue #17: exceptions raised inside lifecycle hooks
+        // propagate to the caller (they are not swallowed). A throw before
+        // the state-change step (6) leaves the state unchanged; after it,
+        // the state has already changed. Same block as
+        // python/tests/test_contract.py; the throwing-hook pattern follows
+        // SuiteTest.exceptionsInHooksAreNotPropagatedAway (the hook is
+        // attached with observe() after construction, so observers
+        // accumulate and the pending flag is cleared on the way out).
+        @Suppress("UNCHECKED_CAST")
+        val exceptions = expect["exceptions"] as? List<Map<String, Any?>> ?: emptyList()
+        exceptions.forEachIndexed { i, c ->
+            val setupEvents = stringList(c, "setup")
+            val event = c["event"] as String
+            val hook = c["hook"] as String
+            tests.add(
+                org.junit.jupiter.api.DynamicTest.dynamicTest(
+                    "$name: exception $i: $hook throws on $event"
+                ) {
+                    val machine = build(fixture)
+                    machine.observe(hook) { throw HookBoom() }
+                    setup(machine, setupEvents)
+                    assertFailsWith<HookBoom>(
+                        "$name exception $i: fire($event) did not propagate the hook exception"
+                    ) { machine.fire(event) }
+                    assertEquals(c["state"], machine.state, "$name exception $i: state")
+                }
+            )
         }
 
         tests

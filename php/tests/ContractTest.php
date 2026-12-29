@@ -313,6 +313,39 @@ final class ContractTest extends TestCase
         }
     }
 
+    /**
+     * github issue #17: exceptions raised inside lifecycle hooks propagate
+     * to the caller (not swallowed). Before the state-change step the state
+     * is unchanged; after it, the state has already changed.
+     */
+    public function testHookExceptionsPropagate(): void
+    {
+        foreach (self::fixtures() as [$name, $fixture]) {
+            foreach ($fixture['expect']['exceptions'] ?? [] as $i => $case) {
+                $machine = $this->setupMachine($fixture, $case['setup']);
+                $machine->observe($case['hook'], static function (): void {
+                    throw new \RuntimeException('boom');
+                });
+                $thrown = null;
+                try {
+                    $machine->fire($case['event']);
+                } catch (\RuntimeException $e) {
+                    $thrown = $e;
+                }
+                // PHPUnit's AssertionFailedError extends RuntimeException, so
+                // keep the propagation check outside the catch: only the hook
+                // exception counts.
+                $this->assertInstanceOf(
+                    \RuntimeException::class,
+                    $thrown,
+                    "{$name} exception {$i}: the hook exception must propagate",
+                );
+                $this->assertSame('boom', $thrown->getMessage());
+                $this->assertSame($case['state'], $machine->state, "{$name} exception {$i}: state");
+            }
+        }
+    }
+
     public function testTransitionsSorted(): void
     {
         $machine = new Machine([

@@ -119,6 +119,19 @@ class TestContract < Minitest::Test
         end
       end
     end
+
+    # github issue #17: exceptions raised inside lifecycle hooks propagate
+    # to the caller (not swallowed). Before the state-change step the state
+    # is unchanged; after it, the state has already changed.
+    (expect['exceptions'] || []).each_with_index do |case_, i|
+      define_method("test_#{name}_exception_#{i}") do
+        machine = build(fixture)
+        machine.observe(case_['hook'], ->(_ctx) { raise 'boom' })
+        case_['setup'].each { |event| assert machine.fire(event) }
+        assert_raises(RuntimeError) { machine.fire(case_['event']) }
+        assert_equal case_['state'], machine.state, "#{name} exception #{i}: state"
+      end
+    end
   end
 
   def test_transitions_sorted

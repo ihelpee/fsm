@@ -1,0 +1,76 @@
+{
+  "name": "hook-exceptions",
+  "description": "Issue #17: exceptions raised inside lifecycle hooks propagate to the caller and are not swallowed. An exception before the state-change step (6) leaves the state unchanged; after it, the state has already changed. All families are listed in callbacks (the port convention: only hooks listed in spec.callbacks fire), and the init event 'init' is not listed, so construction is unaffected.",
+  "spec": {
+    "init": "none",
+    "transitions": [
+      {
+        "name": "step",
+        "from": "none",
+        "to": "complete"
+      },
+      {
+        "name": "back",
+        "from": "complete",
+        "to": "none"
+      }
+    ],
+    "callbacks": {
+      "onBeforeTransition": {
+        "step": ["step"],
+        "back": ["back"]
+      },
+      "onBefore": {
+        "step": ["step"],
+        "back": ["back"]
+      },
+      "onTransition": {
+        "step": ["step"],
+        "back": ["back"]
+      },
+      "onEnterState": {
+        "step": ["step"],
+        "back": ["back"]
+      },
+      "onAfterTransition": {
+        "step": ["step"],
+        "back": ["back"]
+      },
+      "onAfter": {
+        "step": ["step"],
+        "back": ["back"]
+      }
+    }
+  },
+  "expect": {
+    "initialState": "none",
+    "cases": [],
+    "invalid": [],
+    "exceptions": [
+      {
+        "setup": [],
+        "event": "step",
+        "hook": "onBeforeStep",
+        "state": "none"
+      },
+      {
+        "setup": [],
+        "event": "step",
+        "hook": "onTransition",
+        "state": "none"
+      },
+      {
+        "setup": [],
+        "event": "step",
+        "hook": "onEnterState",
+        "state": "complete"
+      },
+      {
+        "setup": [],
+        "event": "step",
+        "hook": "onAfterStep",
+        "state": "complete"
+      }
+    ]
+  }
+}

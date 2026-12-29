@@ -35,6 +35,13 @@ interface HaltedCase extends Case {
   notRun: string[];
 }
 
+interface ExceptionCase {
+  setup: string[];
+  event: string;
+  hook: string;
+  state: string;
+}
+
 interface Expect {
   initialState: string;
   data?: Record<string, unknown>;
@@ -42,6 +49,7 @@ interface Expect {
   invalid: Case[];
   lifecycle?: LifecycleCase[];
   halted?: HaltedCase[];
+  exceptions?: ExceptionCase[];
 }
 
 interface Fixture {
@@ -235,6 +243,32 @@ describe('fsm contract v2', () => {
           expect(fsm.can(c.event)).toBe(false);
           expect(fsm.cannot(c.event)).toBe(true);
           expect(() => fsm[methodFor(c.event)]()).toThrow();
+          expect(fsm.state).toBe(c.state);
+        });
+      });
+
+      // Issue #17: exceptions raised inside lifecycle hooks propagate to the
+      // caller (not swallowed). Before the state-change step the state is
+      // unchanged; after it, the state has already changed. The throwing
+      // hook is attached with observe(hookId, fn) AFTER construction: the
+      // constructor fires the implicit init transition, and generic hook ids
+      // (onTransition, onEnterState) fire there too, so a throwing override
+      // registered at build time would abort construction before the event
+      // under test ever runs. observe() invalidates the observer cache and
+      // the appended observer runs alongside the instance methods.
+      (fixture.expect.exceptions ?? []).forEach((c, i) => {
+        test(`exception ${i}: ${c.hook} throws on ${c.event} → state ${c.state}`, () => {
+          const fsm = buildMachine(fixture.spec);
+          let threw = false;
+          fsm.observe(c.hook, () => {
+            threw = true;
+            throw new Error('boom');
+          });
+          c.setup.forEach((event) => {
+            expect(fsm[methodFor(event)]()).toBe(true);
+          });
+          expect(() => fsm[methodFor(c.event)]()).toThrow('boom');
+          expect(threw).toBe(true);
           expect(fsm.state).toBe(c.state);
         });
       });

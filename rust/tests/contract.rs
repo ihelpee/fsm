@@ -4,6 +4,7 @@
 use ihelpee_fsm::{FromSpec, Hook, InitSpec, Machine, Spec, Transition};
 use std::collections::BTreeMap;
 use std::fs;
+use std::panic;
 use std::path::Path;
 
 #[derive(serde::Deserialize)]
@@ -58,6 +59,14 @@ struct HaltedCase {
 }
 
 #[derive(serde::Deserialize)]
+struct ExceptionCase {
+    setup: Vec<String>,
+    event: String,
+    hook: String,
+    state: String,
+}
+
+#[derive(serde::Deserialize)]
 struct FixtureExpect {
     #[serde(rename = "initialState")]
     initial_state: String,
@@ -71,6 +80,8 @@ struct FixtureExpect {
     lifecycle: Vec<LifecycleCase>,
     #[serde(default, rename = "halted")]
     halted_cases: Vec<HaltedCase>,
+    #[serde(default)]
+    exceptions: Vec<ExceptionCase>,
 }
 
 fn load_fixtures() -> Vec<Fixture> {
@@ -205,6 +216,38 @@ fn contract() {
             if case.event == "nonexistent" {
                 assert!(machine.cannot(&case.event), "{name} invalid {i}: cannot(nonexistent)");
             }
+        }
+
+        // Issue #17: exceptions raised inside lifecycle hooks propagate to
+        // the caller (not swallowed). In Rust a panicking hook unwinds
+        // through fire() (see hook_panic_propagates_and_leaves_state_untouched
+        // in suite.rs). Before the state-change step the state is unchanged;
+        // after it, the state has already changed. The hook is registered
+        // after construction because the implicit init transition already
+        // ran inside Machine::new.
+        for (i, case) in fixture.expect.exceptions.iter().enumerate() {
+            let mut machine = build(&fixture);
+            let hook: Hook = Box::new(|_| panic!("boom"));
+            machine.observe(&case.hook, hook);
+            setup(&mut machine, &case.setup);
+            let result = panic::catch_unwind(panic::AssertUnwindSafe(|| machine.fire(&case.event)));
+            assert!(
+                result.is_err(),
+                "{name} exception {i}: fire({}) must propagate the hook panic",
+                case.event
+            );
+            let payload = result.unwrap_err();
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            assert_eq!(msg, "boom", "{name} exception {i}: panic payload");
+            assert_eq!(
+                machine.state(),
+                case.state,
+                "{name} exception {i}: state after propagated exception"
+            );
         }
 
         if !fixture.expect.lifecycle.is_empty() || !fixture.expect.halted_cases.is_empty() {
