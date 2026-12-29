@@ -1,6 +1,6 @@
 {
   "name": "@ihelpee/fsm",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A finite state machine library for JavaScript and TypeScript — the multi-language fsm core",
   "homepage": "https://github.com/ihelpee/fsm#readme",
   "repository": {
