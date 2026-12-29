@@ -1,0 +1,97 @@
+{
+  "name": "no-op-and-wildcard",
+  "description": "No-op transitions: from == to (skip enter/leave lifecycle, generic + event hooks still fire) and to == '*' (destination is the current state). Probe TS (GT-7): fire returns true, state unchanged, hooks 1/2/5/10/11/12 fire but 3/4/7/8/9 (leave/enter families) are skipped.",
+  "spec": {
+    "init": "working",
+    "transitions": [
+      {
+        "name": "self-check",
+        "from": "working",
+        "to": "working"
+      },
+      {
+        "name": "stay",
+        "from": "*",
+        "to": "*"
+      },
+      {
+        "name": "advance",
+        "from": "working",
+        "to": "done"
+      }
+    ],
+    "callbacks": {
+      "onBeforeTransition": {
+        "*": ["self-check", "stay", "advance"]
+      },
+      "onBefore": {
+        "*": ["self-check", "stay", "advance"]
+      },
+      "onTransition": {
+        "*": ["self-check", "stay", "advance"]
+      },
+      "onAfterTransition": {
+        "*": ["self-check", "stay", "advance"]
+      },
+      "on": {
+        "*": ["self-check", "stay", "advance"]
+      }
+    }
+  },
+  "expect": {
+    "initialState": "working",
+    "cases": [
+      {
+        "setup": [],
+        "event": "self-check",
+        "to": "working"
+      },
+      {
+        "setup": [],
+        "event": "stay",
+        "to": "working"
+      },
+      {
+        "setup": ["advance"],
+        "event": "stay",
+        "to": "done"
+      },
+      {
+        "setup": [],
+        "event": "advance",
+        "to": "done"
+      }
+    ],
+    "invalid": [
+      {
+        "setup": [],
+        "event": "nonexistent",
+        "state": "working"
+      }
+    ],
+    "lifecycle": [
+      {
+        "setup": [],
+        "event": "self-check",
+        "order": [
+          "onBeforeTransition",
+          "onBeforeSelfCheck",
+          "onTransition",
+          "onAfterTransition",
+          "onSelfCheck"
+        ]
+      },
+      {
+        "setup": [],
+        "event": "stay",
+        "order": [
+          "onBeforeTransition",
+          "onBeforeStay",
+          "onTransition",
+          "onAfterTransition",
+          "onStay"
+        ]
+      }
+    ]
+  }
+}

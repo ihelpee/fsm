@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import StateMachine from '../src/index';
+import camelize from '../src/util/camelize';
 
 /**
  * Contract runner v2: every fixture in spec/examples/ must pass the same
@@ -59,9 +60,26 @@ const fixtures: Fixture[] = readdirSync(examplesDir)
   .filter((f) => f.endsWith('.json'))
   .map((f) => JSON.parse(readFileSync(join(examplesDir, f), 'utf-8')));
 
-/** camelizes a target: event 'open' -> 'Open', state 'closed' -> 'Closed" */
+/**
+ * Hook-id target for a family: camelize the target exactly like the TS
+ * core (src/util/camelize.ts) and capitalize the first letter, matching
+ * camelize.prepended. Event 'do-with-dash' -> 'DoWithDash' (hook id
+ * 'onBeforeDoWithDash'); state 'has_underscore' -> 'HasUnderscore'.
+ */
 function cap(target: string): string {
-  return target.charAt(0).toUpperCase() + target.slice(1);
+  const camelized = camelize(target);
+  return camelized.charAt(0).toUpperCase() + camelized.slice(1);
+}
+
+/**
+ * The instance method an event maps to: the TS core camelizes the event
+ * name into the method name (event 'do-with-dash' -> method 'doWithDash';
+ * event 'go_back' -> method 'goBack'). Fixtures may use dashes or
+ * underscores in event names, so every `fsm[event]()` call goes through
+ * this helper.
+ */
+function methodFor(event: string): string {
+  return camelize(event);
 }
 
 /**
@@ -200,10 +218,10 @@ describe('fsm contract v2', () => {
         test(`case ${i}: ${c.setup.join(' → ')} + ${c.event} → ${c.to}`, () => {
           const fsm = buildMachine(fixture.spec);
           c.setup.forEach((event) => {
-            expect(fsm[event]()).toBe(true);
+            expect(fsm[methodFor(event)]()).toBe(true);
           });
           expect(fsm.can(c.event)).toBe(true);
-          expect(fsm[c.event]()).toBe(true);
+          expect(fsm[methodFor(c.event)]()).toBe(true);
           expect(fsm.state).toBe(c.to);
         });
       });
@@ -212,11 +230,11 @@ describe('fsm contract v2', () => {
         test(`invalid ${i}: ${c.setup.join(' → ')} + ${c.event} rejected`, () => {
           const fsm = buildMachine(fixture.spec);
           c.setup.forEach((event) => {
-            expect(fsm[event]()).toBe(true);
+            expect(fsm[methodFor(event)]()).toBe(true);
           });
           expect(fsm.can(c.event)).toBe(false);
           expect(fsm.cannot(c.event)).toBe(true);
-          expect(() => fsm[c.event]()).toThrow();
+          expect(() => fsm[methodFor(c.event)]()).toThrow();
           expect(fsm.state).toBe(c.state);
         });
       });
@@ -239,10 +257,10 @@ describe('fsm contract v2', () => {
             // construction fires the implicit init transition; reset the log
             fired.length = 0;
             c.setup.forEach((event) => {
-              expect(fsm[event]()).toBe(true);
+              expect(fsm[methodFor(event)]()).toBe(true);
             });
             fired.length = 0;
-            expect(fsm[c.event]()).toBe(true);
+            expect(fsm[methodFor(c.event)]()).toBe(true);
             expect(fired).toEqual(c.order);
           });
         });
@@ -266,10 +284,10 @@ describe('fsm contract v2', () => {
             const fsm = buildMachine(fixture.spec, loggers);
             fired.length = 0;
             c.setup.forEach((event) => {
-              expect(fsm[event]()).toBe(true);
+              expect(fsm[methodFor(event)]()).toBe(true);
             });
             fired.length = 0;
-            expect(fsm[c.event]()).toBe(false);
+            expect(fsm[methodFor(c.event)]()).toBe(false);
             expect(fsm.state).toBe(c.state);
             c.notRun.forEach((id) => {
               expect(fired).not.toContain(id);

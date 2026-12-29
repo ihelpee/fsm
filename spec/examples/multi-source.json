@@ -1,0 +1,57 @@
+{
+  "name": "multi-source",
+  "description": "A transition declared with an array of `from` states: the event is available from every listed state, and the same event name works from each.",
+  "spec": {
+    "init": "idle",
+    "data": {
+      "source": "multi-source"
+    },
+    "transitions": [
+      {
+        "name": "activate",
+        "from": ["idle", "paused"],
+        "to": "active"
+      },
+      {
+        "name": "pause",
+        "from": "active",
+        "to": "paused"
+      }
+    ]
+  },
+  "expect": {
+    "initialState": "idle",
+    "data": {
+      "source": "multi-source"
+    },
+    "cases": [
+      {
+        "setup": [],
+        "event": "activate",
+        "to": "active"
+      },
+      {
+        "setup": ["activate"],
+        "event": "pause",
+        "to": "paused"
+      },
+      {
+        "setup": ["activate", "pause"],
+        "event": "activate",
+        "to": "active"
+      }
+    ],
+    "invalid": [
+      {
+        "setup": [],
+        "event": "pause",
+        "state": "idle"
+      },
+      {
+        "setup": [],
+        "event": "nonexistent",
+        "state": "idle"
+      }
+    ]
+  }
+}

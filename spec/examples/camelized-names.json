@@ -1,0 +1,136 @@
+{
+  "name": "camelized-names",
+  "description": "Event and state names with dashes and underscores: hook ids are camelized exactly like the TypeScript core (ts/src/util/camelize.ts). Probe TS: 'do-with-dash' -> onBeforeDoWithDash / onEnterHasUnderscore; state 'has-dash' -> onLeaveHasDash.",
+  "spec": {
+    "init": "has-dash",
+    "transitions": [
+      {
+        "name": "do-with-dash",
+        "from": "has-dash",
+        "to": "has_underscore"
+      },
+      {
+        "name": "go_back",
+        "from": "has_underscore",
+        "to": "has-dash"
+      }
+    ],
+    "callbacks": {
+      "onBeforeTransition": {
+        "*": [
+          "do-with-dash",
+          "go_back"
+        ]
+      },
+      "onBefore": {
+        "*": [
+          "do-with-dash",
+          "go_back"
+        ]
+      },
+      "onLeaveState": {
+        "*": [
+          "do-with-dash",
+          "go_back"
+        ]
+      },
+      "onLeave": {
+        "has-dash": [
+          "do-with-dash"
+        ],
+        "has_underscore": [
+          "go_back"
+        ]
+      },
+      "onTransition": {
+        "*": [
+          "do-with-dash",
+          "go_back"
+        ]
+      },
+      "onEnterState": {
+        "*": [
+          "do-with-dash",
+          "go_back"
+        ]
+      },
+      "onEnter": {
+        "has_underscore": [
+          "do-with-dash"
+        ],
+        "has-dash": [
+          "go_back"
+        ]
+      },
+      "onState": {
+        "has_underscore": [
+          "do-with-dash"
+        ],
+        "has-dash": [
+          "go_back"
+        ]
+      },
+      "onAfterTransition": {
+        "*": [
+          "do-with-dash",
+          "go_back"
+        ]
+      },
+      "onAfter": {
+        "*": [
+          "do-with-dash",
+          "go_back"
+        ]
+      },
+      "on": {
+        "*": [
+          "do-with-dash",
+          "go_back"
+        ]
+      }
+    }
+  },
+  "expect": {
+    "initialState": "has-dash",
+    "cases": [
+      {
+        "setup": [],
+        "event": "do-with-dash",
+        "to": "has_underscore"
+      },
+      {
+        "setup": [
+          "do-with-dash"
+        ],
+        "event": "go_back",
+        "to": "has-dash"
+      }
+    ],
+    "invalid": [
+      {
+        "setup": [],
+        "event": "nonexistent",
+        "state": "has-dash"
+      }
+    ],
+    "lifecycle": [
+      {
+        "setup": [],
+        "event": "do-with-dash",
+        "order": [
+          "onBeforeTransition",
+          "onBeforeDoWithDash",
+          "onLeaveState",
+          "onLeaveHasDash",
+          "onTransition",
+          "onEnterState",
+          "onEnterHasUnderscore",
+          "onHasUnderscore",
+          "onAfterTransition",
+          "onAfterDoWithDash",
+          "onDoWithDash"
+        ]
+      }
+    ]
+  }
+}
