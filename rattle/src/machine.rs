@@ -289,6 +289,16 @@ impl Machine {
         self.state.borrow().as_str() == target
     }
 
+    /// `is_any(targets)` — true when the current state is a member of
+    /// `targets` (TS parity: the TS core accepts `is(string)` OR
+    /// `is(array)`; SUITE.md tier 1 lists `is` as portable. Probes TS:
+    /// `is(['A','B'])` with state 'A' → true; `is(['Z'])` → false).
+    /// An empty slice matches nothing. Same adaptation shape as the Rust
+    /// port (`is_any` alongside `is`).
+    pub fn is_any(&self, targets: &[&str]) -> bool {
+        targets.contains(&self.state().as_str())
+    }
+
     /// `can(event)` — true when a mapping exists for the current state
     /// (state-specific wins, then wildcard). Unknown events are never
     /// available; an event declared for another state is still "available"
@@ -695,5 +705,27 @@ mod tests {
         let (froms, dest) = parse_transition(&no_to, "go").unwrap();
         assert_eq!(froms, vec!["a".to_string()]);
         assert_eq!(dest, "*".to_string());
+    }
+
+    #[test]
+    fn is_any_matches_membership() {
+        // TS parity: is(string) OR is(array) (jsm.ts:48-52). Probes TS:
+        // is(['A','B']) with state 'A' -> true; is(['Z']) -> false;
+        // is('A') -> true; is([]) -> false.
+        let spec = Json::Obj(vec![
+            ("init".to_string(), Json::Str("A".to_string())),
+            (
+                "transitions".to_string(),
+                Json::Arr(vec![Json::Obj(vec![(
+                    "name".to_string(),
+                    Json::Str("step".to_string()),
+                )])]),
+            ),
+        ]);
+        let m = Machine::from_spec(&spec).unwrap();
+        assert!(m.is("A"));
+        assert!(m.is_any(&["A", "B"]));
+        assert!(!m.is_any(&["Z"]));
+        assert!(!m.is_any(&[]));
     }
 }
