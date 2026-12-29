@@ -326,6 +326,9 @@ jobs:
     needs: [ts, release]
     if: ${{ vars.PUBLISH_NPM == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # npm provenance (same pattern as the old repo)
     defaults:
       run:
         working-directory: ts
@@ -335,9 +338,18 @@ jobs:
         with:
           node-version: 20
           registry-url: https://registry.npmjs.org
-      - run: npm install --no-audit --no-fund
+      - run: npm ci
+      - run: npm test
       - run: npm run build
-      - run: npm publish --access public
+      - name: Check tag matches package.json version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "$PKG" ]; then
+            echo "Tag v$TAG does not match package.json version $PKG" >&2
+            exit 1
+          fi
+      - run: npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
