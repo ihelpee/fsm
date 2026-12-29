@@ -67,6 +67,24 @@ struct ExceptionCase {
 }
 
 #[derive(serde::Deserialize)]
+struct IntrospectionCase {
+    setup: Vec<String>,
+    /// event -> expected can() result (state-scoped; unknown events are
+    /// false, can never panics).
+    can: std::collections::BTreeMap<String, bool>,
+    /// target -> expected is() result. Keys prefixed with "list-" are
+    /// membership checks (is_any) over the "-"-separated states that
+    /// follow (list-idle-active = is_any(&["idle","active"])); plain keys
+    /// are single targets (is).
+    is: std::collections::BTreeMap<String, bool>,
+    transitions: Vec<String>,
+    #[serde(rename = "allStates")]
+    all_states: Vec<String>,
+    #[serde(rename = "allTransitions")]
+    all_transitions: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
 struct FixtureExpect {
     #[serde(rename = "initialState")]
     initial_state: String,
@@ -82,6 +100,11 @@ struct FixtureExpect {
     halted_cases: Vec<HaltedCase>,
     #[serde(default)]
     exceptions: Vec<ExceptionCase>,
+    #[serde(default)]
+    introspection: Vec<IntrospectionCase>,
+    /// Issue #19: two machines built from the same spec are independent.
+    #[serde(default, rename = "independentInstances")]
+    independent_instances: bool,
 }
 
 fn load_fixtures() -> Vec<Fixture> {
@@ -176,6 +199,25 @@ fn setup(machine: &mut Machine, events: &[String]) {
     }
 }
 
+/// Compares two string slices as SETS (sorted dedup on both sides).
+/// Ordering decision for the introspection lists: the TS core returns
+/// transitions()/allStates()/allTransitions() in DECLARATION order
+/// (including the pseudo-state "none" in allStates and the implicit
+/// "init" in allTransitions), while Rust follows the contract convention:
+/// sorted + deduplicated (BTreeSet). So order is ignored and only content
+/// is compared.
+fn same_set(got: &[String], want: &[String]) -> bool {
+    let a: std::collections::BTreeSet<&String> = got.iter().collect();
+    let b: std::collections::BTreeSet<&String> = want.iter().collect();
+    a == b
+}
+
+/// Returns `items` without `drop` (used to normalize the pseudo-elements
+/// the TS core lists but Rust never registers).
+fn without(items: &[String], drop: &str) -> Vec<String> {
+    items.iter().filter(|s| s.as_str() != drop).cloned().collect()
+}
+
 #[test]
 fn contract() {
     for fixture in load_fixtures() {
@@ -216,6 +258,74 @@ fn contract() {
             if case.event == "nonexistent" {
                 assert!(machine.cannot(&case.event), "{name} invalid {i}: cannot(nonexistent)");
             }
+        }
+
+        // Introspection surface (spec/examples/introspection.json): can is
+        // state-scoped and reports false for unknown events (never panics);
+        // is/is_any — fixture keys prefixed with "list-" are membership
+        // checks over the "-"-separated states that follow. Ordering
+        // decision: Rust follows the contract convention (sorted + dedup via
+        // BTreeSet) while the TS core returns declaration order, so the
+        // three lists are compared as SETS via same_set. Content is
+        // additionally normalized for the documented Rust choice
+        // (parity.rs::probe_05): with InitSpec::Name the machine registers
+        // no "none" pseudo-state and no implicit "init" transition, so both
+        // are stripped from the expected lists before comparing.
+        for (i, case) in fixture.expect.introspection.iter().enumerate() {
+            let mut machine = build(&fixture);
+            setup(&mut machine, &case.setup);
+            for (event, want) in &case.can {
+                assert_eq!(
+                    machine.can(event),
+                    *want,
+                    "{name} introspection {i}: can({event})"
+                );
+            }
+            for (target, want) in &case.is {
+                let got = if let Some(list) = target.strip_prefix("list-") {
+                    let states: Vec<&str> = list.split('-').collect();
+                    machine.is_any(&states)
+                } else {
+                    machine.is(target)
+                };
+                assert_eq!(got, *want, "{name} introspection {i}: is({target})");
+            }
+            assert!(
+                same_set(&machine.transitions(), &case.transitions),
+                "{name} introspection {i}: transitions = {:?}, want {:?} (as set)",
+                machine.transitions(),
+                case.transitions
+            );
+            assert!(
+                same_set(&machine.all_states(), &without(&case.all_states, "none")),
+                "{name} introspection {i}: all_states = {:?}, want {:?} minus none (as set)",
+                machine.all_states(),
+                case.all_states
+            );
+            assert!(
+                same_set(&machine.all_transitions(), &without(&case.all_transitions, "init")),
+                "{name} introspection {i}: all_transitions = {:?}, want {:?} minus init (as set)",
+                machine.all_transitions(),
+                case.all_transitions
+            );
+        }
+
+        // Issue #19: instances built from the same spec are independent —
+        // firing an event on one machine must not touch another machine
+        // built from the same spec.
+        if fixture.expect.independent_instances {
+            let a = build(&fixture);
+            let b = build(&fixture);
+            let available = a.transitions();
+            assert!(!available.is_empty(), "{name}: machine has no available transitions to fire");
+            let mut a = a;
+            a.fire(&available[0])
+                .unwrap_or_else(|e| panic!("{name} independent instances: fire({}): {e}", available[0]));
+            assert_eq!(b.state(), fixture.expect.initial_state, "{name}: instance b state unchanged");
+            assert!(
+                same_set(&b.transitions(), &available),
+                "{name}: instance b transitions unchanged"
+            );
         }
 
         // Issue #17: exceptions raised inside lifecycle hooks propagate to

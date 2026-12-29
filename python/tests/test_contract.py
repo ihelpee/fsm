@@ -130,6 +130,68 @@ def test_contract(name, fixture):
             machine.fire(case["event"])
         assert machine.state == case["state"], f"{name} exception {i}: state"
 
+    # Introspection surface (contract v2). Each case builds the machine, runs
+    # the setup events, then asserts can()/is()/transitions()/all_states()/
+    # all_transitions().
+    #
+    # Ordering + content parity note (decided here, documented): the TS core
+    # returns transitions()/all_states()/all_transitions() in DECLARATION
+    # order and includes the 'none' pseudo-state plus the implicit 'init'
+    # transition. These ports sort + dedup (see test_transitions_sorted below)
+    # and, per the documented parity decisions (#20/#29 — shared with Go/Ruby),
+    # never report 'none' or the implicit 'init'. So we compare as SETS
+    # (order-insensitive) and drop those two implicit items from the expected
+    # side before comparing all_states()/all_transitions().
+    for i, case in enumerate(expect.get("introspection", [])):
+        machine = build(fixture)
+        setup(machine, case["setup"])
+
+        # can(): exact bool per event; unknown events never raise (false).
+        for event, expected in case["can"].items():
+            assert machine.can(event) is expected, (
+                f"{name} introspection {i}: can({event})"
+            )
+
+        # is(): a target prefixed with 'list-' is a membership check over the
+        # states after the prefix (internal separator '-'); a plain target is
+        # an equality check. is_state() accepts both str and list.
+        for target, expected in case["is"].items():
+            if target.startswith("list-"):
+                result = machine.is_state(target[len("list-"):].split("-"))
+            else:
+                result = machine.is_state(target)
+            assert result is expected, f"{name} introspection {i}: is({target})"
+
+        assert set(machine.transitions()) == set(case["transitions"]), (
+            f"{name} introspection {i}: transitions"
+        )
+        expected_states = set(case["allStates"]) - {"none"}
+        assert set(machine.all_states()) == expected_states, (
+            f"{name} introspection {i}: all_states"
+        )
+        expected_trans = set(case["allTransitions"]) - {"init"}
+        assert set(machine.all_transitions()) == expected_trans, (
+            f"{name} introspection {i}: all_transitions"
+        )
+
+    # github issue #19: two machines built from the same spec are independent
+    # — firing an event on one must not change the other's state.
+    if expect.get("independentInstances"):
+        first = build(fixture)
+        second = build(fixture)
+        state_before = second.state
+        fired = False
+        for transition in fixture["spec"]["transitions"]:
+            event = transition["name"]
+            if first.can(event):
+                first.fire(event)
+                fired = True
+                break
+        assert fired, f"{name}: no fireable event found for independence check"
+        assert second.state == state_before, (
+            f"{name}: instances are not independent (issue #19)"
+        )
+
 
 def test_transitions_sorted():
     machine = Machine(

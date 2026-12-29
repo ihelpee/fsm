@@ -249,6 +249,93 @@ class ContractTest {
             }
         }
 
+        // Introspection surface (spec/examples/introspection.json): can()
+        // is state-scoped and reports false for unknown events (it never
+        // throws); is() accepts a string or a list — fixture keys prefixed
+        // with `list-` are membership checks over the `-`-separated states
+        // that follow (list-idle-active = is(["idle","active"])).
+        //
+        // Ordering decision: the Kotlin engine returns transitions()/
+        // allStates()/allTransitions() SORTED and DEDUPLICATED, while the TS
+        // core returns declaration order (and lists the 'none' pseudo-state
+        // in allStates / the implicit 'init' in allTransitions). The two
+        // lists are therefore compared AS SETS, and the engine's documented
+        // exclusions apply: 'none' is not part of allStates() (kotlin/README.
+        // md: "the Kotlin port starts from the declared states") and the
+        // implicit 'init' event is not part of allTransitions(). What matters
+        // is the content, not the presence of the pseudo-state / implicit
+        // event, nor the order.
+        @Suppress("UNCHECKED_CAST")
+        val introspections = expect["introspection"] as? List<Map<String, Any?>> ?: emptyList()
+        introspections.forEachIndexed { i, c ->
+            val setupEvents = stringList(c, "setup")
+            tests.add(
+                org.junit.jupiter.api.DynamicTest.dynamicTest(
+                    "$name: introspection $i: ${setupEvents.joinToString(" → ")}"
+                ) {
+                    val machine = build(fixture)
+                    setup(machine, setupEvents)
+                    @Suppress("UNCHECKED_CAST")
+                    val canMap = c["can"] as? Map<String, Boolean> ?: emptyMap()
+                    for ((event, expected) in canMap) {
+                        assertEquals(
+                            expected, machine.can(event),
+                            "$name introspection $i: can($event)"
+                        )
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    val isMap = c["is"] as? Map<String, Boolean> ?: emptyMap()
+                    for ((target, expected) in isMap) {
+                        val actual = if (target.startsWith("list-")) {
+                            machine.`is`(target.removePrefix("list-").split("-"))
+                        } else {
+                            machine.`is`(target)
+                        }
+                        assertEquals(
+                            expected, actual,
+                            "$name introspection $i: is($target)"
+                        )
+                    }
+                    assertEquals(
+                        (c["transitions"] as? List<String>)?.toSet(), machine.transitions().toSet(),
+                        "$name introspection $i: transitions() (as set)"
+                    )
+                    assertEquals(
+                        (c["allStates"] as? List<String>)?.filter { it != "none" }?.toSet(),
+                        machine.allStates().toSet(),
+                        "$name introspection $i: allStates() (as set, 'none' excluded per kotlin/README.md)"
+                    )
+                    assertEquals(
+                        (c["allTransitions"] as? List<String>)?.filter { it != "init" }?.toSet(),
+                        machine.allTransitions().toSet(),
+                        "$name introspection $i: allTransitions() (as set, implicit 'init' excluded per kotlin/README.md)"
+                    )
+                }
+            )
+        }
+
+        // github issue #19: two machines built from the same spec are
+        // independent — firing an event on one must not change the state
+        // of the other.
+        if (expect["independentInstances"] == true) {
+            tests.add(
+                org.junit.jupiter.api.DynamicTest.dynamicTest(
+                    "$name: independent instances: firing on one does not change the other"
+                ) {
+                    val a = build(fixture)
+                    val b = build(fixture)
+                    val available = a.transitions()
+                    assertTrue(available.isNotEmpty(), "$name: no transitions available")
+                    assertTrue(a.fire(available.first()), "$name: fire(${available.first()}) returned false")
+                    assertEquals(expect["initialState"], b.state, "$name: instance b state changed")
+                    // `available` was captured BEFORE the fire, so it is the
+                    // transitions list b must still report (a itself moved to
+                    // a new state, so a.transitions() now differs).
+                    assertEquals(available.toSet(), b.transitions().toSet(), "$name: instance b transitions changed")
+                }
+            )
+        }
+
         // github issue #17: exceptions raised inside lifecycle hooks
         // propagate to the caller (they are not swallowed). A throw before
         // the state-change step (6) leaves the state unchanged; after it,

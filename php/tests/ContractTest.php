@@ -346,6 +346,112 @@ final class ContractTest extends TestCase
         }
     }
 
+    /**
+     * Introspection surface (contract v2). Each case builds the machine, runs
+     * the setup events, then asserts can()/is()/transitions()/allStates()/
+     * allTransitions().
+     *
+     * Ordering + content parity note (decided here, documented): the TS core
+     * returns transitions()/allStates()/allTransitions() in DECLARATION order
+     * and includes the 'none' pseudo-state plus the implicit 'init'
+     * transition. These ports sort + dedup (see testTransitionsSorted()
+     * below) and, per the documented parity decisions (§13/D3), never report
+     * 'none' or the implicit 'init'. So we compare the lists order-insensitively
+     * (sorted on both sides) and drop those two implicit items from the
+     * expected side before comparing allStates()/allTransitions().
+     */
+    public function testIntrospection(): void
+    {
+        foreach (self::fixtures() as [$name, $fixture]) {
+            foreach ($fixture['expect']['introspection'] ?? [] as $i => $case) {
+                $machine = $this->setupMachine($fixture, $case['setup']);
+
+                // can(): exact bool per event; unknown events never raise (false).
+                foreach ($case['can'] as $event => $expected) {
+                    $this->assertSame(
+                        $expected,
+                        $machine->can((string) $event),
+                        "{$name} introspection {$i}: can({$event})",
+                    );
+                }
+
+                // is(): a target prefixed with 'list-' is a membership check
+                // over the states after the prefix (internal separator '-');
+                // a plain target is an equality check. is() accepts both
+                // string and array.
+                foreach ($case['is'] as $target => $expected) {
+                    $result = str_starts_with((string) $target, 'list-')
+                        ? $machine->is(explode('-', substr((string) $target, 5)))
+                        : $machine->is((string) $target);
+                    $this->assertSame(
+                        $expected,
+                        $result,
+                        "{$name} introspection {$i}: is({$target})",
+                    );
+                }
+
+                $this->assertSame(
+                    $this->sortedUnique($case['transitions']),
+                    $machine->transitions(),
+                    "{$name} introspection {$i}: transitions",
+                );
+                $this->assertSame(
+                    $this->sortedUnique(
+                        array_diff($case['allStates'], ['none']),
+                    ),
+                    $machine->allStates(),
+                    "{$name} introspection {$i}: allStates",
+                );
+                $this->assertSame(
+                    $this->sortedUnique(
+                        array_diff($case['allTransitions'], ['init']),
+                    ),
+                    $machine->allTransitions(),
+                    "{$name} introspection {$i}: allTransitions",
+                );
+            }
+        }
+    }
+
+    /** Sorts + dedups a list of strings for set-style comparison. */
+    private function sortedUnique(array $values): array
+    {
+        $values = array_map('strval', $values);
+        sort($values);
+        return array_values(array_unique($values));
+    }
+
+    /**
+     * github issue #19: two machines built from the same spec are independent
+     * — firing an event on one must not change the other's state.
+     */
+    public function testIndependentInstances(): void
+    {
+        foreach (self::fixtures() as [$name, $fixture]) {
+            if (!($fixture['expect']['independentInstances'] ?? false)) {
+                continue;
+            }
+            $first = $this->build($fixture);
+            $second = $this->build($fixture);
+            $stateBefore = $second->state;
+
+            $fired = false;
+            foreach ($fixture['spec']['transitions'] as $transition) {
+                if ($first->can($transition['name'])) {
+                    $first->fire($transition['name']);
+                    $fired = true;
+                    break;
+                }
+            }
+            $this->assertTrue($fired, "{$name}: no fireable event found for independence check");
+            $this->assertSame(
+                $stateBefore,
+                $second->state,
+                "{$name}: instances are not independent (issue #19)",
+            );
+        }
+    }
+
     public function testTransitionsSorted(): void
     {
         $machine = new Machine([

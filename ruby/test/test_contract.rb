@@ -2,6 +2,7 @@
 
 require 'minitest/autorun'
 require 'json'
+require 'set'
 require_relative '../lib/ihelpee_fsm'
 
 # Contract v2 runner: reads spec/examples/*.json and asserts the shared
@@ -130,6 +131,68 @@ class TestContract < Minitest::Test
         case_['setup'].each { |event| assert machine.fire(event) }
         assert_raises(RuntimeError) { machine.fire(case_['event']) }
         assert_equal case_['state'], machine.state, "#{name} exception #{i}: state"
+      end
+    end
+
+    # Introspection surface (contract v2). Each case builds the machine, runs
+    # the setup events, then asserts can?/is/transitions/all_states/
+    # all_transitions.
+    #
+    # Ordering + content parity note (decided here, documented): the TS core
+    # returns transitions/all_states/all_transitions in DECLARATION order and
+    # includes the 'none' pseudo-state plus the implicit 'init' transition.
+    # These ports sort + dedup (see test_transitions_sorted below) and, per
+    # the documented parity decisions (#20/#29 — shared with the Python port),
+    # never report 'none' or the implicit 'init'. So we compare the lists as
+    # SETS (order-insensitive; the ports are sorted, the core is not) and drop
+    # those two implicit items from the expected side before comparing
+    # all_states/all_transitions.
+    (expect['introspection'] || []).each_with_index do |case_, i|
+      define_method("test_#{name}_introspection_#{i}") do
+        machine = setup_machine(fixture, case_['setup'])
+
+        # can?: exact bool per event; unknown events never raise (false).
+        case_['can'].each do |event, expected|
+          assert_equal expected, machine.can?(event), "#{name} introspection #{i}: can?(#{event})"
+        end
+
+        # is: a target prefixed with 'list-' is a membership check over the
+        # states after the prefix (internal separator '-'); a plain target is
+        # an equality check. is(target) accepts both String and Array.
+        case_['is'].each do |target, expected|
+          result = if target.start_with?('list-')
+                     machine.is(target['list-'.length..].split('-'))
+                   else
+                     machine.is(target)
+                   end
+          assert_equal expected, result, "#{name} introspection #{i}: is(#{target})"
+        end
+
+        assert_equal case_['transitions'].to_set, machine.transitions.to_set,
+                     "#{name} introspection #{i}: transitions"
+        expected_states = case_['allStates'].reject { |s| s == 'none' }
+        assert_equal expected_states.to_set, machine.all_states.to_set,
+                     "#{name} introspection #{i}: all_states"
+        expected_trans = case_['allTransitions'].reject { |t| t == 'init' }
+        assert_equal expected_trans.to_set, machine.all_transitions.to_set,
+                     "#{name} introspection #{i}: all_transitions"
+      end
+    end
+
+    # github issue #19: two machines built from the same spec are independent
+    # — firing an event on one must not change the other's state.
+    if expect['independentInstances']
+      define_method("test_#{name}_independent_instances") do
+        first = build(fixture)
+        second = build(fixture)
+        state_before = second.state
+        transition = fixture['spec']['transitions'].find do |t|
+          first.can?(t['name'])
+        end
+        refute_nil transition, "#{name}: no fireable event found for independence check"
+        first.fire(transition['name'])
+        assert_equal state_before, second.state,
+                     "#{name}: instances are not independent (issue #19)"
       end
     end
   end

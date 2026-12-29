@@ -349,6 +349,98 @@ final class ContractTests: XCTestCase {
         }
     }
 
+    func testIntrospection() throws {
+        // Introspection surface (spec/examples/introspection.json): can() is
+        // state-scoped and reports false for unknown events (it never
+        // throws); is() accepts a string or an array — fixture keys prefixed
+        // with `list-` are membership checks over the `-`-separated states
+        // that follow (list-idle-active = is(["idle","active"])).
+        //
+        // Ordering decision: the Swift engine returns transitions()/
+        // allStates()/allTransitions() SORTED (set-union, deduplicated),
+        // while the TS core returns declaration order (and lists the 'none'
+        // pseudo-state in allStates / the implicit 'init' in allTransitions).
+        // The three lists are therefore compared AS SETS. The engine's
+        // documented exclusions apply: the implicit 'init' event is not part
+        // of allTransitions() (ParityTests.testDivergenceAllTransitionsOmitsImplicitInit),
+        // while 'none' IS listed by allStates() (the pseudo-state is a known
+        // state from construction, matching the TS core — swift/README.md).
+        // What matters is the content, not the order.
+        //
+        // NOTE on 'none': the Swift engine DOES list 'none' in allStates()
+        // for a plain init (knownStates starts with the pseudo-state),
+        // matching the TS core. So the fixture's 'none' entry is kept as-is
+        // for allStates; only the implicit 'init' event is excluded from
+        // allTransitions (documented divergence, see
+        // ParityTests.testDivergenceAllTransitionsOmitsImplicitInit).
+        for (name, fixture) in loadFixtures() {
+            guard let entries = expectDict(fixture)["introspection"] as? [[String: Any]] else { continue }
+            guard let spec = fixture["spec"] as? [String: Any] else { continue }
+            for (i, entry) in entries.enumerated() {
+                let setupEvents = entry["setup"] as? [String] ?? []
+                let machine = try Machine(spec: spec)
+                try setup(machine, setupEvents)
+                let canMap = entry["can"] as? [String: Bool] ?? [:]
+                for (event, expected) in canMap {
+                    XCTAssertEqual(
+                        machine.can(event), expected,
+                        "\(name) introspection \(i): can(\(event))"
+                    )
+                }
+                let isMap = entry["is"] as? [String: Bool] ?? [:]
+                for (target, expected) in isMap {
+                    let actual: Bool
+                    if target.hasPrefix("list-") {
+                        actual = machine.is(String(target.dropFirst("list-".count)).split(separator: "-").map(String.init))
+                    } else {
+                        actual = machine.is(target)
+                    }
+                    XCTAssertEqual(
+                        actual, expected,
+                        "\(name) introspection \(i): is(\(target))"
+                    )
+                }
+                let wantTransitions = (entry["transitions"] as? [String] ?? []).sorted()
+                XCTAssertEqual(
+                    machine.transitions().sorted(), wantTransitions,
+                    "\(name) introspection \(i): transitions() (as set)"
+                )
+                // The Swift engine lists 'none' in allStates() (the implicit
+                // init's runLifecycle registers its `from`), matching the TS
+                // core — compare the fixture list as-is.
+                let wantAllStates = (entry["allStates"] as? [String] ?? []).sorted()
+                XCTAssertEqual(
+                    machine.allStates().sorted(), wantAllStates,
+                    "\(name) introspection \(i): allStates() (as set; 'none' listed, TS parity)"
+                )
+                // The implicit 'init' event is not a declared event here.
+                let wantAllTransitions = (entry["allTransitions"] as? [String] ?? []).filter { $0 != "init" }.sorted()
+                XCTAssertEqual(
+                    machine.allTransitions().sorted(), wantAllTransitions,
+                    "\(name) introspection \(i): allTransitions() (as set, implicit 'init' excluded)"
+                )
+            }
+        }
+    }
+
+    func testIndependentInstances() throws {
+        // github issue #19: two machines built from the same spec are
+        // independent — firing an event on one must not change the state of
+        // the other.
+        for (name, fixture) in loadFixtures() {
+            guard expectDict(fixture)["independentInstances"] as? Bool == true else { continue }
+            guard let spec = fixture["spec"] as? [String: Any] else { continue }
+            let a = try Machine(spec: spec)
+            let b = try Machine(spec: spec)
+            let available = a.transitions()
+            XCTAssertFalse(available.isEmpty, "\(name): no transitions available")
+            XCTAssertTrue(try a.fire(available[0]), "\(name): fire(\(available[0])) was halted")
+            let initialState = expectDict(fixture)["initialState"] as? String ?? ""
+            XCTAssertEqual(b.state, initialState, "\(name): instance b state changed")
+            XCTAssertEqual(b.transitions().sorted(), available.sorted(), "\(name): instance b transitions changed")
+        }
+    }
+
     func testInvalidSpec() {
         XCTAssertThrowsError(try Machine(spec: ["init": "", "transitions": []]))
     }

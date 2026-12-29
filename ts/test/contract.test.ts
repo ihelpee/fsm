@@ -42,6 +42,19 @@ interface ExceptionCase {
   state: string;
 }
 
+interface IntrospectionCase {
+  setup: string[];
+  /** event -> expected can() result (state-scoped; unknown events are false, can never throws). */
+  can: Record<string, boolean>;
+  /** target -> expected is() result. Keys prefixed with `list-` are membership
+   * checks over the `-`-separated states that follow (list-idle-active =
+   * is(['idle','active'])); plain keys are single-state targets. */
+  is: Record<string, boolean>;
+  transitions: string[];
+  allStates: string[];
+  allTransitions: string[];
+}
+
 interface Expect {
   initialState: string;
   data?: Record<string, unknown>;
@@ -50,6 +63,9 @@ interface Expect {
   lifecycle?: LifecycleCase[];
   halted?: HaltedCase[];
   exceptions?: ExceptionCase[];
+  introspection?: IntrospectionCase[];
+  /** Issue #19: two machines built from the same spec are independent. */
+  independentInstances?: boolean;
 }
 
 interface Fixture {
@@ -246,6 +262,53 @@ describe('fsm contract v2', () => {
           expect(fsm.state).toBe(c.state);
         });
       });
+
+      // Introspection surface (spec/examples/introspection.json): can() is
+      // state-scoped and reports false for unknown events (it never throws);
+      // is() accepts a string or an array — fixture keys prefixed with
+      // `list-` are membership checks over the `-`-separated states that
+      // follow. Ordering decision: the TS core returns
+      // transitions()/allStates()/allTransitions() in DECLARATION order,
+      // including the pseudo-state 'none' in allStates and the implicit
+      // 'init' in allTransitions (verified against dist/cjs), so these
+      // three lists are compared EXACTLY (order and content) — the core is
+      // the reference and no sorting is applied here.
+      (fixture.expect.introspection ?? []).forEach((c, i) => {
+        test(`introspection ${i}: setup [${c.setup.join(' → ') || 'initial'}]`, () => {
+          const fsm = buildMachine(fixture.spec);
+          c.setup.forEach((event) => {
+            expect(fsm[methodFor(event)]()).toBe(true);
+          });
+          for (const [event, expected] of Object.entries(c.can)) {
+            expect(fsm.can(event)).toBe(expected);
+          }
+          for (const [target, expected] of Object.entries(c.is)) {
+            if (target.startsWith('list-')) {
+              expect(fsm.is(target.slice('list-'.length).split('-'))).toBe(expected);
+            } else {
+              expect(fsm.is(target)).toBe(expected);
+            }
+          }
+          expect(fsm.transitions()).toEqual(c.transitions);
+          expect(fsm.allStates()).toEqual(c.allStates);
+          expect(fsm.allTransitions()).toEqual(c.allTransitions);
+        });
+      });
+
+      // Issue #19: instances built from the same spec are independent —
+      // firing an event on one machine must not touch another machine
+      // built from the same spec.
+      if (fixture.expect.independentInstances) {
+        test('independent instances: firing on one does not change the other', () => {
+          const a = buildMachine(fixture.spec);
+          const b = buildMachine(fixture.spec);
+          const available = a.transitions();
+          expect(available.length).toBeGreaterThan(0);
+          expect(a[methodFor(available[0])]()).toBe(true);
+          expect(b.state).toBe(fixture.expect.initialState);
+          expect(b.transitions()).toEqual(available);
+        });
+      }
 
       // Issue #17: exceptions raised inside lifecycle hooks propagate to the
       // caller (not swallowed). Before the state-change step the state is

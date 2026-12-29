@@ -1,0 +1,115 @@
+{
+  "name": "introspection",
+  "description": "Introspection surface: can()/cannot() are state-scoped (an event declared for another state is NOT available), is() accepts a string or an array (membership), transitions()/allStates()/allTransitions() report the machine's view, and instances are independent (issue #19).",
+  "spec": {
+    "init": "idle",
+    "transitions": [
+      {
+        "name": "activate",
+        "from": [
+          "idle",
+          "paused"
+        ],
+        "to": "active"
+      },
+      {
+        "name": "pause",
+        "from": "active",
+        "to": "paused"
+      }
+    ]
+  },
+  "expect": {
+    "initialState": "idle",
+    "cases": [],
+    "invalid": [],
+    "introspection": [
+      {
+        "setup": [],
+        "can": {
+          "activate": true,
+          "pause": false,
+          "nonexistent": false
+        },
+        "is": {
+          "idle": true,
+          "active": false,
+          "list-idle-active": true,
+          "list-active-paused": false
+        },
+        "transitions": [
+          "activate"
+        ],
+        "allStates": [
+          "none",
+          "idle",
+          "active",
+          "paused"
+        ],
+        "allTransitions": [
+          "init",
+          "activate",
+          "pause"
+        ]
+      },
+      {
+        "setup": [
+          "activate"
+        ],
+        "can": {
+          "pause": true,
+          "activate": false,
+          "nonexistent": false
+        },
+        "is": {
+          "active": true,
+          "idle": false,
+          "list-active-paused": true
+        },
+        "transitions": [
+          "pause"
+        ],
+        "allStates": [
+          "none",
+          "idle",
+          "active",
+          "paused"
+        ],
+        "allTransitions": [
+          "init",
+          "activate",
+          "pause"
+        ]
+      },
+      {
+        "setup": [
+          "activate",
+          "pause"
+        ],
+        "can": {
+          "activate": true,
+          "pause": false
+        },
+        "is": {
+          "paused": true,
+          "list-idle-paused": true
+        },
+        "transitions": [
+          "activate"
+        ],
+        "allStates": [
+          "none",
+          "idle",
+          "active",
+          "paused"
+        ],
+        "allTransitions": [
+          "init",
+          "activate",
+          "pause"
+        ]
+      }
+    ],
+    "independentInstances": true
+  }
+}

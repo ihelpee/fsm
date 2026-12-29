@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -51,6 +52,21 @@ type exceptionCase struct {
 	State string   `json:"state"`
 }
 
+type introspectionCase struct {
+	Setup []string `json:"setup"`
+	// Can maps event -> expected Can result (state-scoped; unknown events
+	// are false, Can never errors).
+	Can map[string]bool `json:"can"`
+	// Is maps target -> expected Is result. Keys prefixed with "list-" are
+	// membership checks over the "-"-separated states that follow
+	// (list-idle-active = Is("idle","active")); plain keys are single
+	// targets (Is is variadic).
+	Is map[string]bool `json:"is"`
+	Transitions    []string `json:"transitions"`
+	AllStates      []string `json:"allStates"`
+	AllTransitions []string `json:"allTransitions"`
+}
+
 type fixtureExpect struct {
 	InitialState string                 `json:"initialState"`
 	Data         map[string]interface{} `json:"data"`
@@ -59,6 +75,8 @@ type fixtureExpect struct {
 	Lifecycle    []lifecycleCase        `json:"lifecycle"`
 	Halted       []haltedCase           `json:"halted"`
 	Exceptions   []exceptionCase        `json:"exceptions"`
+	Introspection       []introspectionCase `json:"introspection"`
+	IndependentInstances bool               `json:"independentInstances"`
 }
 
 type fixture struct {
@@ -125,6 +143,34 @@ func setup(t *testing.T, m *Machine, events []string) {
 			t.Fatalf("setup event %q: ok=%v err=%v", ev, ok, err)
 		}
 	}
+}
+
+// sameSet compares two string slices as SETS (sorted copies, so order and
+// the fixtures' lack of duplicates are irrelevant). Contract-runner
+// decision for the introspection lists: the TS core returns
+// transitions()/allStates()/allTransitions() in DECLARATION order
+// (including the pseudo-state "none" in allStates and the implicit "init"
+// in allTransitions), while Go follows the contract convention: sorted +
+// deduplicated. Content is additionally normalized for the documented
+// Go choices (go/PARITY.md): AllStates DOES include "none" (kept as-is);
+// AllTransitions OMITS the implicit "init", so "init" is stripped from the
+// expected list before comparing.
+func sameSet(got, want []string) bool {
+	sortedGot := append([]string{}, got...)
+	sort.Strings(sortedGot)
+	sortedWant := append([]string{}, want...)
+	sort.Strings(sortedWant)
+	return reflect.DeepEqual(sortedGot, sortedWant)
+}
+
+func without(s []string, drop string) []string {
+	out := make([]string, 0, len(s))
+	for _, v := range s {
+		if v != drop {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // allHookIDs collects every hook id referenced by the fixture's lifecycle
@@ -235,6 +281,73 @@ func TestContract(t *testing.T) {
 				}
 				if m.State() != c.State {
 					t.Fatalf("state = %q, want %q", m.State(), c.State)
+				}
+			})
+		}
+
+		// Introspection surface (spec/examples/introspection.json): Can is
+		// state-scoped and reports false for unknown events (never errors);
+		// Is is variadic — fixture keys prefixed with "list-" are membership
+		// checks over the "-"-separated states that follow. Ordering
+		// decision: Go follows the contract convention (sorted + dedup) while
+		// the TS core returns declaration order, so transitions/allStates/
+		// allTransitions are compared as SETS via sameSet (see its comment
+		// for the "none"/"init" normalization).
+		for i, c := range f.Expect.Introspection {
+			c := c
+			t.Run(f.Name+"/introspection_"+itoa(i), func(t *testing.T) {
+				m := build(t, f)
+				setup(t, m, c.Setup)
+				for ev, want := range c.Can {
+					if got := m.Can(ev); got != want {
+						t.Fatalf("can(%q) = %v, want %v", ev, got, want)
+					}
+				}
+				for target, want := range c.Is {
+					var got bool
+					if strings.HasPrefix(target, "list-") {
+						got = m.Is(strings.Split(strings.TrimPrefix(target, "list-"), "-")...)
+					} else {
+						got = m.Is(target)
+					}
+					if got != want {
+						t.Fatalf("is(%q) = %v, want %v", target, got, want)
+					}
+				}
+				if !sameSet(m.Transitions(), c.Transitions) {
+					t.Fatalf("transitions = %v, want %v (as set)", m.Transitions(), c.Transitions)
+				}
+				if !sameSet(m.AllStates(), c.AllStates) {
+					t.Fatalf("allStates = %v, want %v (as set)", m.AllStates(), c.AllStates)
+				}
+				// Go omits the implicit "init" from AllTransitions
+				// (documented choice, go/PARITY.md); strip it from the
+				// expected list before comparing.
+				if !sameSet(m.AllTransitions(), without(c.AllTransitions, "init")) {
+					t.Fatalf("allTransitions = %v, want %v minus init (as set)", m.AllTransitions(), c.AllTransitions)
+				}
+			})
+		}
+
+		// Issue #19: instances built from the same spec are independent —
+		// firing an event on one machine must not touch another machine
+		// built from the same spec.
+		if f.Expect.IndependentInstances {
+			t.Run(f.Name+"/independent_instances", func(t *testing.T) {
+				a := build(t, f)
+				b := build(t, f)
+				available := a.Transitions()
+				if len(available) == 0 {
+					t.Fatal("machine has no available transitions to fire")
+				}
+				if ok, err := a.Fire(available[0]); err != nil || !ok {
+					t.Fatalf("fire(%q): ok=%v err=%v", available[0], ok, err)
+				}
+				if b.State() != f.Expect.InitialState {
+					t.Fatalf("instance b state = %q, want %q (unchanged)", b.State(), f.Expect.InitialState)
+				}
+				if !sameSet(b.Transitions(), available) {
+					t.Fatalf("instance b transitions = %v, want %v (unchanged)", b.Transitions(), available)
 				}
 			})
 		}
