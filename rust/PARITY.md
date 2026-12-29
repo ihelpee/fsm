@@ -47,7 +47,7 @@ Run summary (Docker, rust:1-slim): `contract.rs` 3 passed, `parity.rs` 23 passed
 | 22 | Instâncias independentes (issue #19) | factory: estado e `this` por instância | `Machine::new` por máquina; hooks por closure | **PARIDADE** — suite.rs `issue_19_machines_are_independent` |
 | 23 | Nomes reservado (`state`, `can`, …) | rejeita com `/reserved/` (probe P23) | aceita como nomes de evento comuns | **NÃO APLICÁVEL** — Rust não tem membros de instância; SUITE.md: "where the language has the concept". probe_18 registra o comportamento |
 | 24 | Poluição de protótipo (`__proto__`) | mapas null-prototype; sem poluição | chaves BTreeMap comuns; sem protótipos | **NÃO APLICÁVEL** (JS-specific, SUITE.md tier 3). probe_19 registra |
-| 25 | `is(array)` | aceita lista de estados | só string única | **NÃO APLICÁVEL** — documentado no cabeçalho de suite.rs |
+| 25 | `is(array)` | aceita lista de estados (`is(['A','B'])`=true, `is(['Z'])`=false, `is([])`=false — probe TS node) | `is(&str)` mantido + `is_any(&[&str])` adicionado (forma idiomática com menor breaking change: testes chamam `is("x")`) | **CORRIGIDA (ADAPTADA)** — parity.rs `probe_is_with_array_of_states` |
 | 26 | `observeUnchangedState: true` | no-op dispara lifecycle completo (11 ids) | sem equivalente; fila fixa (6 ids no no-op) | **DIVERGÊNCIA D6 (opção TS-only)** — probe_20. Não está no spec nem nos tiers do SUITE.md |
 
 ## Divergências reais (evidência dos dois lados)

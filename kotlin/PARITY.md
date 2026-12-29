@@ -4,9 +4,11 @@
 a faithful port of the TypeScript core for every synchronous, spec-driven
 behaviour. It is NOT a byte-for-byte behavioural clone: 19 observable
 divergences were found, 4 of them in schema-valid input. Follow-up: the two
-schema-valid-input bugs (D13 camelize tail, D18 `is([...])`) were CORRECTED in
-`Machine.kt` and the remaining divergences are documented port/contract
-conventions (see the CORRIGIDAS entries below).**
+schema-valid-input bugs (D13 camelize tail, D18 `is([...])`), plus the halt/
+reentrancy/observer cluster (D05 pending `can`, D06 reentrant `fire`, D07/D08
+halted init transition, D14 `observe()` append) were CORRECTED in `Machine.kt`
+and the remaining divergences are documented port/contract conventions (see
+the CORRIGIDAS entries below).**
 
 The Kotlin engine never regresses against the TS core on any documented
 guarantee. Where the two disagree, in most cases the Kotlin engine is the one
@@ -16,7 +18,7 @@ behaviour. Those cases are marked **PARIDADE COM O CONTRATO / DIVERGÊNCIA DO TS
 
 Audited files (production code untouched):
 
-- `kotlin/src/main/kotlin/io/github/ihelpee/fsm/Machine.kt` (304 lines)
+- `kotlin/src/main/kotlin/io/github/ihelpee/fsm/Machine.kt` (315 lines at audit time; now 384)
 - `kotlin/src/test/kotlin/io/github/ihelpee/fsm/ContractTest.kt`
 - `kotlin/src/test/kotlin/io/github/ihelpee/fsm/SuiteTest.kt`
 - reference: `ts/src/jsm.ts`, `ts/src/config/config.ts`, `ts/src/app/app.ts`,
@@ -56,9 +58,14 @@ Reference side for comparison: `cd ts && npx jest` → **163 passed, 163 total**
 `ParityTest` splits into `p01`–`p46` (agreement) and `d01`–`d19` (divergence).
 The `d` tests pin the Kotlin engine's *actual* behaviour and carry the TS
 evidence in a comment — they document, they do not correct. Exception: the
-follow-up CORRECTED D13 and D18 in production code, and their tests
-(`d13_kotlinCamelizeLowersTheTailOfCamelizedWords`,
-`d18_kotlinIsAcceptsArrayMembership`) now assert parity with the TS core.
+follow-up CORRECTED D13, D18, D05, D06, D07, D08 and D14 in production code,
+and their tests (`d13_kotlinCamelizeLowersTheTailOfCamelizedWords`,
+`d18_kotlinIsAcceptsArrayMembership`, `d05_canIsFalseDuringALifecycleHook`,
+`d06_reentrantFireThrowsPendingTransition`,
+`d07_vetoedInitTransitionLeavesTheStateAtThePseudoState`,
+`d08_vetoedCustomInitTransitionLeavesTheStateAtItsFrom`,
+`d14_observeAccumulatesObserversOnTheSameId`) now assert parity with the TS
+core.
 
 ---
 
@@ -84,8 +91,8 @@ real behavioural difference. **NÃO APLICÁVEL** — no Kotlin counterpart exist
 | 10 | custom init without `name` | throws | `IllegalArgumentException` | **PARIDADE** |
 | 11 | custom init with `from` but no `to` | throws `transition is invalid…` | state becomes `""` | **DIVERGÊNCIA** D09 |
 | 12 | init state registered even if never a `from` | `['none','ZZZ','A','B']` | `["A","B","ZZZ"]` (no `none`) | **DIVERGÊNCIA** D02 |
-| 13 | halted init transition (string `init`) | state stays `'none'` | state stays `"A"` | **DIVERGÊNCIA** D07 |
-| 14 | halted custom init transition | state stays `'booting'` | state is `"complete"` | **DIVERGÊNCIA** D08 |
+| 13 | halted init transition (string `init`) | state stays `'none'` | state stays `"none"` | **CORRIGIDA (paridade)** D07 |
+| 14 | halted custom init transition | state stays `'booting'` | state stays `"booting"` | **CORRIGIDA (paridade)** D08 |
 
 ### Transition resolution
 
@@ -139,7 +146,7 @@ engines. Verified slot by slot.
 | 47 | `allTransitions()` order | declaration order | sorted | **PARIDADE (contrato)** D01 |
 | 48 | `can()`/`cannot()` for the current state | `true`/`false` per state | same | **PARIDADE** |
 | 49 | unknown event never crashes `can` | `false` | `false` | **PARIDADE** |
-| 50 | `can()` during a lifecycle hook | `false` (pending) | `true` (no pending flag) | **DIVERGÊNCIA** D05 |
+| 50 | `can()` during a lifecycle hook | `false` (pending) | `false` (pending flag) | **CORRIGIDA (paridade)** D05 |
 
 ### Errors and reentrancy
 
@@ -148,7 +155,7 @@ engines. Verified slot by slot.
 | 51 | invalid transition raises, state unchanged | `Exception`, state `'none'` | `InvalidTransition`, state `"none"` | **PARIDADE** |
 | 52 | error carries event + from state | `transition`,`from` | `event`,`fromState` | **PARIDADE** |
 | 53 | direct state assignment | setter throws at runtime | `private set`, compile error | **NÃO APLICÁVEL** D17 |
-| 54 | reentrant fire inside a hook | throws `…still in progress`, state `'none'` | nested fire accepted, outer wins (`"A"`) | **DIVERGÊNCIA** D06 |
+| 54 | reentrant fire inside a hook | throws `…still in progress`, state `'none'` | throws `PendingTransition`; state `'none'` when uncaught | **CORRIGIDA (paridade)** D06 |
 | 55 | reserved transition names | rejected (`…is reserved`) | accepted (no dynamic dispatch) | **NÃO APLICÁVEL** D12 |
 | 56 | prototype pollution (`__proto__` as state) | guarded (null-prototype maps) | not applicable (no prototypes) | **NÃO APLICÁVEL** |
 
@@ -291,8 +298,14 @@ state — at slot 1 the state has not changed yet, so `can("go")` is `true`.
 This is the most consequential Kotlin divergence: it is the guard against
 re-entrant transitions. See D06 for what it permits.
 
-**Verdict: real divergence. SUITE.md lists `can`/`cannot` as tier-1 portable
-behaviour, so this is a coverage gap rather than an intentional exclusion.**
+**CORRIGIDA (paridade).** Re-probe (node against `ts/dist/cjs`) confirmed the
+TS behaviour, including inside an INIT hook: `can()` false, `isPending()` true.
+`Machine.kt` now carries a `private var pending: Boolean`, set `true` at the
+start of `runLifecycle` (which covers the implicit init transition too, since
+construction runs it) and cleared in a `finally` — the Kotlin twin of
+`jsm.ts` `beginTransit`/`endTransit`/`failTransit`. `can()` (and therefore
+`cannot()`) short-circuits to `false` while pending. Test:
+`d05_canIsFalseDuringALifecycleHook`.
 
 ### D06 — reentrant `fire` inside a hook
 
@@ -312,7 +325,18 @@ is **silently discarded**, and the outer call still returns `true`.
 Neither engine reports an error, but they disagree about which transition wins,
 and Kotlin loses information quietly.
 
-**Verdict: real divergence, downstream of D05.**
+**CORRIGIDA (paridade).** Re-probe (node against `ts/dist/cjs`) established
+the full TS semantics: the pending error is thrown by
+`onPendingTransition` (jsm.ts:442-444) with message *"transition is invalid
+while previous transition is still in progress"*; when the hook CATCHES it,
+the outer transition completes normally (state `'A'`); when it does NOT, the
+error propagates through the outer call, the state stays `'none'` and
+`isPending()` is false afterwards — the machine is usable again. `fire()` now
+throws a new `PendingTransition` (the engine's idiom: a dedicated exception
+per fire-time failure, next to `InvalidTransition`) carrying that message,
+checked AFTER destination resolution (jsm.ts `transit` checks `!to` before
+`isPending()`), and the `finally` in `runLifecycle` clears `pending` even when
+the error propagates. Test: `d06_reentrantFireThrowsPendingTransition`.
 
 ### D07 / D08 — a vetoed init transition
 
@@ -338,9 +362,28 @@ state unchanged") is therefore violated for the init transition specifically —
 although the contract also says runners must reset the hook log after
 construction, so init-time halting is not a mandated scenario.
 
-**Verdict: real divergence, low practical impact. Note the custom-init branch
-discards `runLifecycle`'s return value entirely, so a veto there is unobservable
-except through the state.**
+**CORRIGIDA (paridade).** Re-probe (node against `ts/dist/cjs`) established
+the exact TS semantics — the state change is the lifecycle's slot 6
+(`doTransit`), and a veto anywhere before it leaves the machine at the
+pre-init state:
+
+| probe | TS state |
+|---|---|
+| `init:'A'` veto at `onBeforeTransition` | `'none'` |
+| `init:'A'` veto at `onEnterState` (slot 7, after slot 6) | `'A'` |
+| `init:{name:'boot',from:'booting',to:'complete'}` veto at `onBeforeTransition` | `'booting'` |
+| `init:{name:'boot',to:'A'}` (no `from`) veto at `onBeforeTransition` | `'none'` |
+| `init:{name:'boot',from:'booting',to:'complete'}` veto at `onEnterState` | `'complete'` |
+
+`Machine.kt` no longer assigns the init state before the lifecycle: the
+string form starts at `PSEUDO_STATE` ('none') and the custom form at its
+`from` (or 'none'), and the init lifecycle's slot 6 moves the state to the
+destination — exactly the TS structure (`jsm.ts` constructor `state =
+config.init.from`; `doTransit` is the slot-6 observer). A veto before slot 6
+therefore leaves the state at the pre-init value, a veto after it leaves the
+state at the destination, matching every row above. Tests:
+`d07_vetoedInitTransitionLeavesTheStateAtThePseudoState`,
+`d08_vetoedCustomInitTransitionLeavesTheStateAtItsFrom`.
 
 ### D09 / D10 / D11 / D15 / D16 — spec-invalid inputs handled differently
 
@@ -432,7 +475,14 @@ TS keeps a list of observers and runs all of them per slot, in attach order; a
 `observe()` is TypeScript-only per SUITE.md tier 3, but the Kotlin engine
 exposes it, so the semantics differ observably for anyone using it.
 
-**Verdict: real divergence in an out-of-contract API.**
+**CORRIGIDA (paridade).** Re-probe (node against `ts/dist/cjs`):
+`observe('onBeforeGo', a)` + `observe('onBeforeGo', b)` → both run, order
+`["first","second"]`; a `false` from the first halts the queue before the
+second runs (`go()` false, state `'A'`); observers on different ids run per
+SLOT, not per attach order. `Machine.kt` now stores observers as a per-id
+`MutableList` and `observe()` appends; `runHook` runs all of them and stops at
+the first `false` (the `active()` check still sees the id via
+`containsKey`). Test: `d14_observeAccumulatesObserversOnTheSameId`.
 
 ### D19 — `fire()` return value (Kotlin is stricter)
 
@@ -479,7 +529,7 @@ Confirmed absent from the Kotlin engine by design; not counted as divergences:
 
 ---
 
-## Recommendations (no code changed)
+## Recommendations
 
 1. **D13 (camelize tail)** — the only divergence that silently breaks hooks on
    *schema-valid* input. ~~Worth aligning `Machine.cap()` with TS `camelize`~~
@@ -487,14 +537,21 @@ Confirmed absent from the Kotlin engine by design; not counted as divergences:
 2. **D11 (README)** — `kotlin/README.md` said `IllegalStateException` for an
    empty `from` list; the engine throws `IllegalArgumentException`.
    **DONE: README corrigido.**
-3. **D05/D06 (pending flag)** — if reentrancy protection is wanted, Kotlin
+3. **D05/D06 (pending flag)** — ~~if reentrancy protection is wanted, Kotlin
    needs a pending guard. If not, document that hooks must not fire other
-   events.
+   events.~~ **DONE: `pending` flag adicionado a `Machine.kt`; D05/D06
+   corrigidas (`can()` false durante o lifecycle, fire reentrante lança
+   `PendingTransition`).**
 4. **D01/D03/D04/D19** — no Kotlin action. Here the TS core is the one that
    departs from `contracts/README.md`; the contract is what other ports
    implement, so Kotlin is the model case.
 5. **D18 (`is([...])`)** — ~~optional convenience overload~~ **DONE:
    `is(targets: List<String>)` overload adicionado; D18 corrigida.**
+6. **D07/D08 (halt no init)** — **DONE: o init agora parte do estado
+   pré-init (pseudo-state / `from`) e o slot 6 do lifecycle move o estado;
+   D07/D08 corrigidas.**
+7. **D14 (`observe()` append)** — **DONE: observers acumulam por id e todos
+   rodam em ordem de registro; D14 corrigida.**
 
 ## Reproducing
 

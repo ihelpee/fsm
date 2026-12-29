@@ -436,8 +436,18 @@ func (m *Machine) Data() map[string]interface{} {
 // State returns the current state.
 func (m *Machine) State() string { return m.state }
 
-// Is reports whether the current state equals the target.
-func (m *Machine) Is(target string) bool { return m.state == target }
+// Is reports whether the current state equals the target. With more than
+// one target it reports membership: the current state matches when it
+// equals any of them (TS parity: the TS core accepts is(string) OR
+// is(array); the variadic form keeps Is("x") call sites unchanged).
+func (m *Machine) Is(targets ...string) bool {
+	for _, t := range targets {
+		if m.state == t {
+			return true
+		}
+	}
+	return false
+}
 
 // Can reports whether the event is available from the current state.
 func (m *Machine) Can(event string) bool {

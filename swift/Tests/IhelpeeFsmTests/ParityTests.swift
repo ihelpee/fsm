@@ -238,14 +238,18 @@ final class ParityTests: XCTestCase {
         XCTAssertEqual(Set(machine.transitions()), Set(["prepare", "stop"]))
     }
 
-    /// TS side (node probe): allStates() lists in REGISTRATION order and does
-    /// NOT include the wildcard pseudo-state:
-    ///   init 'green' + 5 transitions -> ['none','green','yellow','red','done'].
-    /// Swift parity decision (SuiteTests.testAllStates): the Swift engine
-    /// sorts and includes '*'. The CONTENT differs by the wildcard key only;
-    /// the sorted set minus '*' equals the TS list as a set. This test pins
-    /// the documented divergence shape (see PARITY.md row "allStates").
-    func testDivergenceAllStatesIncludesWildcardAndSorts() throws {
+    /// TS side (node probe against ts/dist/cjs): allStates() does NOT include
+    /// the wildcard pseudo-state — probes:
+    ///   P1 {init:'A', transitions:[{name:'noop',from:'A',to:'*'}]}
+    ///      -> allStates ["none","A"] (no '*')
+    ///   P2 {init:'A', transitions:[{name:'any',from:'*',to:'B'}]}
+    ///      -> allStates ["none","A","B"] (no '*')
+    /// and for this spec (init 'green' + 5 transitions) TS returns
+    /// ['none','green','yellow','red','done'] in registration order.
+    /// Swift parity: same CONTENT, no '*', sorted (contract v2: "sorted").
+    /// This was previously a documented divergence (Swift wrongly included
+    /// '*'); the engine was corrected and the test now proves parity.
+    func testParityAllStatesExcludesWildcard() throws {
         let machine = try Machine(spec: spec(
             init: "green",
             transitions: [
@@ -256,17 +260,12 @@ final class ParityTests: XCTestCase {
                 tr("finish", from: "green", to: "done"),
             ]
         ))
-        // Swift: sorted, includes '*'
-        XCTAssertEqual(machine.allStates(), ["*", "done", "green", "none", "red", "yellow"])
-        // TS: ['none','green','yellow','red','done'] — registration order, no '*'
+        // Swift: sorted, WITHOUT '*' — content parity with TS
+        XCTAssertEqual(machine.allStates(), ["done", "green", "none", "red", "yellow"])
+        // TS: ['none','green','yellow','red','done'] — same set, registration order
         let tsList: [String] = ["none", "green", "yellow", "red", "done"]
-        XCTAssertEqual(
-            Set(machine.allStates().filter { $0 != "*" }),
-            Set(tsList),
-            "content parity: Swift states minus '*' equal the TS list as a set"
-        )
-        XCTAssertNotEqual(machine.allStates(), tsList,
-                          "ordering/wildcard divergence documented in PARITY.md")
+        XCTAssertEqual(Set(machine.allStates()), Set(tsList),
+                       "content parity: Swift sorted states equal the TS list as a set")
     }
 
     /// TS side (node probe): allTransitions() lists in registration order and
@@ -838,5 +837,24 @@ final class ParityTests: XCTestCase {
         XCTAssertTrue(try machine.fire("explode"))
         // 'explode' is not in the onBefore target list nor the onState list
         XCTAssertTrue(box.fired.isEmpty, "hooks filtered out for unlisted event")
+    }
+
+    func testParityIsAcceptsArrayMembership() throws {
+        // TS core (jsm.ts:48-52): is() accepts a string OR an array
+        // (membership). Probes (node, ts/dist/cjs, init 'A', step A→B):
+        //   is(['A','B']) === true; is(['Z']) === false; is('A') === true.
+        // Swift adapts with an overload (contracts/SUITE.md tier 1: `is` is
+        // portable; the membership behaviour is what must match, not the
+        // surface syntax).
+        let machine = try Machine(spec: spec(
+            init: "A",
+            transitions: [tr("step", from: "A", to: "B")]
+        ))
+        XCTAssertTrue(machine.is(["A", "B"]))
+        XCTAssertFalse(machine.is(["Z"]))
+        XCTAssertTrue(machine.is("A"))
+        XCTAssertTrue(try machine.fire("step"))
+        XCTAssertTrue(machine.is(["B", "C"]))
+        XCTAssertFalse(machine.is([]))
     }
 }

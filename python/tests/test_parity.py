@@ -637,10 +637,11 @@ def test_lifecycle_context_matches_contract_shape():
         }, hook_id
 
 
-def test_is_state_string_only_per_contract():
-    # TS is() additionally accepts an array (jsm.ts line 49). The contract
-    # documents is(target) with a string target; Python implements the string
-    # form. Array support is a TS-only convenience — noted in PARITY.md.
+def test_is_state_accepts_string_and_list():
+    # TS is() accepts a string OR an array (jsm.ts line 49). Probes
+    # (node, init 'green'): is(['green','yellow'])=True, is(['red'])=False,
+    # is('green')=True, is([])=False. Python adaptation: Union[str,
+    # Iterable[str]] with membership semantics (same style as Ruby).
     fsm = Machine(
         {
             "init": "green",
@@ -652,5 +653,10 @@ def test_is_state_string_only_per_contract():
     )
     assert fsm.is_state("green") is True
     assert fsm.is_state("yellow") is False
+    assert fsm.is_state(["green", "yellow"]) is True
+    assert fsm.is_state(["red"]) is False
+    assert fsm.is_state([]) is False
     fsm.fire("warn")
     assert fsm.is_state("yellow") is True
+    assert fsm.is_state(["yellow", "green"]) is True
+    assert fsm.is_state(["green"]) is False

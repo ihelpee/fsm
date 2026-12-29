@@ -686,14 +686,20 @@ test "parity: transitions is the set of events available from the current state"
 }
 
 // TS (jsm.ts:48-52): `is` aceita string OU array. Probe: is(['A','B'])=true,
-// is(['Z'])=false, is('A')=true. Blood `is(target: str)` so string — o
-// contrato v2 so pede string, logo a extensao de array e superficie TS.
-test "n/a: is() with an array of states is a TypeScript-only extension" {
+// is(['Z'])=false, is('A')=true, is([])=false. Blood nao tem sobrecarga de
+// metodos, logo a forma de lista e adaptada como `is_in(Vec<str>)` — escolha
+// de sintaxe, comportamento equivalente ao array do TS.
+test "parity: is() with an array of states (is_in adaptation)" {
     let m = pm("A", [SpecTransition { name: "step", from: "A", to: "B" }])
     assert m.is("A")
     assert !m.is("B")
+    assert m.is_in(["A", "B"])
+    assert !m.is_in(["Z"])
+    assert !m.is_in([])
     assert m.fire("step")?
     assert m.is("B")
+    assert m.is_in(["B", "A"])
+    assert !m.is("A")
 }
 
 //-----------------------------------------------------------------------------------

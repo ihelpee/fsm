@@ -323,6 +323,15 @@ impl Machine {
         self.state == target
     }
 
+    /// Reports whether the current state is included in `targets`
+    /// (TS parity: the TS core accepts `is(string)` OR `is(array)`;
+    /// `is_any` is the list form. Probes: `is_any(&["A","B"])` = true
+    /// with state 'A', `is_any(&["Z"])` = false). An empty slice
+    /// matches nothing.
+    pub fn is_any(&self, targets: &[&str]) -> bool {
+        targets.contains(&self.state.as_str())
+    }
+
     /// Returns a copy of the machine data.
     pub fn data(&self) -> BTreeMap<String, serde_json::Value> {
         self.data.clone()

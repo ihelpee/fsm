@@ -44,7 +44,7 @@ Ambas as divergências são **estruturais** (diferenças de linguagem/API), não
 | **Custom init transition** | `init:{name, from, to}` dispara lifecycle completo durante construção | Idêntico (`InitConfig` + `runLifecycle`) | ✅ **PARIDADE** |
 | **Init sem 'from'** | Default `from: 'none'` | Idêntico (default `pseudoInit = "none"`) | ✅ **PARIDADE** |
 | **Hook panic/exception** | Propaga sem swallow; pending é limpo por `failTransit` | Go panic propaga; não há pending flag para limpar | ✅ **PARIDADE** (comportamento observável igual) |
-| **is() com array** | TS aceita `is(['A','B'])` (array de estados) | Go aceita só string única | ⚠️ **NÃO APLICÁVEL** (API TS específica) |
+| **is() com array** | TS aceita `is(['A','B'])` (array de estados) | Go: `Is(targets ...string)` variádico — `Is("A","B")` = membership | ✅ **CORRIGIDA (ADAPTADA)** — `TestParityIsWithArray` |
 | **__proto__ como estado** | TS usa null-prototype maps; `__proto__` funciona | Go não tem prototype pollution | ✅ **NÃO APLICÁVEL** (conceito JS) |
 | **Conditional to (function)** | TS suporta `to: function() {...}` | Go só suporta string | ⚠️ **NÃO APLICÁVEL** (TS-only, fora do contrato v2) |
 | **Async lifecycle (promises)** | TS suporta observers que retornam Promise | Go é síncrono (contrato v2 é synchronous-only) | ⚠️ **NÃO APLICÁVEL** (TS-only, fora do contrato v2) |
@@ -477,6 +477,8 @@ fsm.step();
 
 **Justificativa:** contracts/SUITE.md:70-71 diz que "security: reserved transition names rejected (where the language has the concept)". Go não tem o conceito de "métodos gerados dinamicamente", então reserved names não se aplicam. O teste `TestParityNoReservedNamesGoBehaviour` documenta o comportamento Go.
 
+**Nota de simetria (PARITY-GAPS.md P3):** o Blood — também spec-driven e sem method generation — implementou `is_reserved` comparando `camelize(name)` contra a lista completa do TS (blood/fsm.blood, §2.8). A precedência prova que o comportamento observável é expressável em linguagens sem dispatch dinâmico. A escolha do Go é legítima (sem colisão de membros possível, o evento reservado não quebra nada), mas a justificativa "a linguagem não tem o conceito" é meia-verdade: o que falta é a COLISÃO, não a checagem. Decisão registrada: manter como está (aceitar todos os nomes) — o comportamento observável da FSM (resolução, lifecycle, halt) é idêntico; a rejeição de nomes é defesa de namespace JS-specific.
+
 **Impacto:** Baixo. Usuários portados de TS que usavam nomes reserved precisam saber que Go aceita todos. A documentação já explica.
 
 ---
@@ -503,7 +505,7 @@ fsm.step();
 | **observe() dinâmico** | API TS específica. Go tem `Observe(hookID, hook)` com semântica equivalente. |
 | **Conditional to (function)** | TS-only (fora do contrato v2). Go só suporta string. |
 | **goto** | TS-only (fora do contrato v2). Go não tem dynamic dispatch. |
-| **is() com array** | API TS específica. Go aceita só string única. |
+| **is() com array** | CORRIGIDA: `Is(targets ...string)` variádico; `Is("x")` mantém compatibilidade, `Is("A","B")` = membership (probe TS: `is(['A','B'])`=true, `is(['Z'])`=false, `is([])`=false). |
 | **__proto__ como estado** | Conceito JS (prototype pollution). Go não tem prototypes. |
 | **defineMachine (typed API)** | TypeScript-only (type system). Go usa structs tipadas. |
 

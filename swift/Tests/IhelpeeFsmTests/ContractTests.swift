@@ -267,8 +267,11 @@ final class ContractTests: XCTestCase {
             ],
         ])
         XCTAssertEqual(machine.allTransitions(), ["alpha", "mid", "zeta"])
-        // the wildcard target "*" is itself a known state, as in the TS core
-        XCTAssertEqual(machine.allStates(), ["*", "a", "b", "c", "none"])
+        // TS parity (node probe against ts/dist/cjs): the same spec
+        // {init:'a', transitions:[zeta a->b, alpha a->c, mid *->a]} gives
+        // allStates ["none","a","b","c"] — the wildcard "*" is a key of the
+        // transition map but is NEVER listed by allStates().
+        XCTAssertEqual(machine.allStates(), ["a", "b", "c", "none"])
     }
 
     func testLifecycleOrder() throws {

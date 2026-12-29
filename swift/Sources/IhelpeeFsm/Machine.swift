@@ -120,10 +120,6 @@ public final class Machine {
         state = Machine.pseudoInitState
         // the pseudo init state is a known state, as in the TS core
         var knownStates: Set<String> = [Machine.pseudoInitState]
-        // TS parity: the wildcard pseudo-state is a key of the state map
-        // (Config.map['*']), so allStates() lists it (ContractTests locks
-        // this in for the contract suite).
-        knownStates.insert(Machine.wildcardKey)
         if case .plain(let initialState) = initForm {
             knownStates.insert(initialState)
         }
@@ -154,13 +150,22 @@ public final class Machine {
 
             // every state named in the spec is known, as in the TS core's
             // addState/mapTransition: every :from state and every concrete
-            // :to state (the TS core registers "*" as a to-state too).
-            knownStates.insert(to)
+            // :to state. The wildcard "*" itself is NEVER a known state
+            // (TS parity, node probes against ts/dist/cjs):
+            //   P1 {init:'A', transitions:[{name:'noop',from:'A',to:'*'}]}
+            //      -> TS allStates ["none","A"] (no '*');
+            //   P2 {init:'A', transitions:[{name:'any',from:'*',to:'B'}]}
+            //      -> TS allStates ["none","A","B"] (no '*').
+            // "*" remains a key of the transition map (from:'*' resolution
+            // keeps working) — it is only excluded from allStates().
+            if to != Machine.wildcardKey {
+                knownStates.insert(to)
+            }
             for from in froms {
-                knownStates.insert(from)
                 if from == Machine.wildcardKey {
                     wildcard[name] = to
                 } else {
+                    knownStates.insert(from)
                     map[from, default: [:]][name] = to
                 }
             }
@@ -179,11 +184,11 @@ public final class Machine {
             // The custom init transition: a real transition registered from
             // `init.from` (the pseudo-state when omitted) to `init.to`, run
             // during construction so its full lifecycle fires (TS parity).
-            states.insert(from)
             states.insert(to)
             if from == Machine.wildcardKey {
                 wildcard[name] = to
             } else {
+                states.insert(from)
                 map[from, default: [:]][name] = to
             }
             _ = try runLifecycle(event: name, from: from, to: to)
@@ -210,6 +215,14 @@ public final class Machine {
     /// True when the current state equals `target`.
     public func `is`(_ target: String) -> Bool {
         state == target
+    }
+
+    /// True when the current state is a member of `targets` (parity with
+    /// the TypeScript core's `is([...])` array membership; see
+    /// contracts/SUITE.md tier 1 — `is` is portable). Probe TS:
+    /// `is(['A','B'])` with state 'A' → true; `is(['Z'])` → false.
+    public func `is`(_ targets: [String]) -> Bool {
+        targets.contains(state)
     }
 
     public func can(_ event: String) -> Bool {

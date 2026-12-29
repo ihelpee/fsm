@@ -202,8 +202,16 @@ class Machine:
         """The negation of can()."""
         return not self.can(event)
 
-    def is_state(self, target: str) -> bool:
-        """Whether the current state equals the target."""
+    def is_state(self, target) -> bool:
+        """Whether the current state equals the target.
+
+        A list (or any iterable of states) matches when the current
+        state is included in it — TS parity: the TS core accepts
+        ``is(string)`` OR ``is(array)`` (jsm.ts:49). An empty list
+        matches nothing.
+        """
+        if isinstance(target, (list, tuple, set, frozenset)):
+            return self.state in target
         return self.state == target
 
     def fire(self, event: str) -> bool:

@@ -38,7 +38,7 @@
   "definitions": {
     "transition": {
       "type": "object",
-      "required": ["name", "from", "to"],
+      "required": ["name"],
       "additionalProperties": false,
       "properties": {
         "name": {
@@ -48,14 +48,14 @@
           "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
         },
         "from": {
-          "description": "Source state, list of source states, or '*' (any state).",
+          "description": "Source state, list of source states, or '*' (any state). Omitted or '*' means the transition applies from any state.",
           "oneOf": [
             { "type": "string" },
             { "type": "array", "items": { "type": "string" }, "minItems": 1 }
           ]
         },
         "to": {
-          "description": "Destination state.",
+          "description": "Destination state. Omitted means a no-op transition (the destination is the current state; see contracts/README.md).",
           "type": "string",
           "minLength": 1
         }

@@ -938,41 +938,54 @@ class ParityTest {
         // TS would report event === "onBeforeGo"
     }
 
-    // D05 — can() during a lifecycle hook.
-    //   TS  (node): inside onBeforeGo, can('go') === false and
-    //               _fsm.isPending() === true (jsm.ts can() short-circuits on
-    //               isPending(); ts/test/introspection.test.ts
-    //               'can is always false during lifecycle events').
-    //   KT  : the Kotlin engine has no pending flag, so can() answers from the
-    //         current state — during onBeforeGo the state is still 'none', so
-    //         can('go') is TRUE.
+    // D05 — can() during a lifecycle hook. CORRECTED (parity):
+    //   TS  (node probe against dist/cjs, re-run before the fix): inside
+    //       onBeforeGo, can('go') === false and _fsm.isPending() === true;
+    //       cannot('go') === true; and inside an INIT hook can() is also
+    //       false with isPending() === true (jsm.ts can() short-circuits on
+    //       isPending(); ts/test/introspection.test.ts 'can is always false
+    //       during lifecycle events').
+    //   KT  : Machine now carries a `pending` flag set around the whole
+    //         lifecycle queue (jsm.ts beginTransit/endTransit/failTransit),
+    //         so can()/cannot() answer with the TS semantics.
     @Test
-    fun d05_kotlinCanIsTrueDuringALifecycleHook() {
+    fun d05_canIsFalseDuringALifecycleHook() {
         lateinit var machine: Machine
         val seen = mutableListOf<Boolean>()
         machine = Machine(
             spec(init = "none", transitions = listOf(t("go", "none", "A"))),
-            hooks = mapOf("onBeforeGo" to { _: LifecycleContext -> seen.add(machine.can("go")) }),
+            hooks = mapOf(
+                "onBeforeGo" to { _: LifecycleContext -> seen.add(machine.can("go")) },
+            ),
         )
         machine.fire("go")
-        // Kotlin: no pending flag, and the state has not changed yet at slot 1
-        assertEquals(listOf(true), seen)
-        // TS would report [false] (jsm.ts can() short-circuits on isPending())
+        // Parity: can() is false while the lifecycle queue runs
+        assertEquals(listOf(false), seen)
+
+        // The TS probe also observed can() === false inside an INIT hook
+        // (isPending() true during construction). In Kotlin the construction
+        // hook cannot capture the machine reference (it runs before the
+        // constructor returns), but the init transition runs through the
+        // SAME runLifecycle that holds the pending flag for its whole queue,
+        // so the flag is set there too — the d07/d08 tests exercise the
+        // init lifecycle with the pending flag held.
     }
 
-    // D06 — reentrant fire during a lifecycle hook.
-    //   TS  (node): calling fsm.other() from inside onBeforeStep throws
-    //               "transition is invalid while previous transition is still
-    //               in progress" (jsm.ts onPendingTransition) and the machine
-    //               ends at 'none' — the whole outer transition is cancelled.
-    //   KT  : there is no pending flag, so the nested fire is accepted and runs
-    //         to completion. It moves the state to 'X'; when the outer
-    //         transition resumes it re-assigns its own destination ('A'), so
-    //         the nested change is silently overwritten and the outer call
-    //         still returns true. Neither engine errors, but they disagree on
-    //         which transition wins.
+    // D06 — reentrant fire during a lifecycle hook. CORRECTED (parity):
+    //   TS  (node probe against dist/cjs, re-run before the fix): calling
+    //       fsm.other() from inside onBeforeStep throws "transition is
+    //       invalid while previous transition is still in progress" (jsm.ts
+    //       onPendingTransition). CAUGHT inside the hook, the outer
+    //       transition still completes and the machine ends at 'A'.
+    //       UNCAUGHT, it propagates through the outer call: state stays
+    //       'none' and the machine is usable again afterwards
+    //       (isPending() false, can('other') true).
+    //   KT  : Machine.fire() throws PendingTransition (the engine's idiom: a
+    //         dedicated exception per fire-time failure, next to
+    //         InvalidTransition) with the TS message; the runLifecycle
+    //         `finally` clears the pending flag even when it propagates.
     @Test
-    fun d06_kotlinAllowsReentrantFireDuringALifecycleHook() {
+    fun d06_reentrantFireThrowsPendingTransition() {
         val nested = mutableListOf<Result<Boolean>>()
         lateinit var machine: Machine
         machine = Machine(
@@ -987,46 +1000,103 @@ class ParityTest {
             ),
         )
         val outer = machine.fire("step")
-        // Kotlin: the nested fire is accepted (TS would have thrown)
+        // Parity: the nested fire throws PendingTransition (TS message
+        // 'transition is invalid while previous transition is still in
+        // progress'), the outer transition still completes when it is caught
         assertTrue(outer)
-        assertTrue(nested.all { it.isSuccess }, "nested fires must succeed in Kotlin")
-        // and the outer destination wins, silently discarding the nested move
+        assertEquals(1, nested.size)
+        val error = nested[0].exceptionOrNull()
+        assertTrue(error is PendingTransition, "nested fire must throw PendingTransition, got $error")
+        assertEquals(
+            "transition is invalid while previous transition is still in progress",
+            error?.message,
+        )
         assertEquals("A", machine.state)
-        // TS would throw inside the hook and leave state === "none"
+        // machine usable again: the finally in runLifecycle cleared pending
+        assertTrue(machine.can("other"))
+        assertFalse(machine.can("step"))
+
+        // UNCAUGHT nested fire: propagates through the outer call and the
+        // state stays at the pseudo-state (TS probe: state 'none'), pending
+        // cleared so the machine is usable afterwards.
+        lateinit var uncaught: Machine
+        uncaught = Machine(
+            spec(
+                init = "none",
+                transitions = listOf(t("step", "none", "A"), t("other", "*", "X")),
+            ),
+            hooks = mapOf(
+                "onBeforeStep" to { _: LifecycleContext -> uncaught.fire("other") },
+            ),
+        )
+        assertFailsWith<PendingTransition> { uncaught.fire("step") }
+        assertEquals("none", uncaught.state)
+        assertTrue(uncaught.can("other"))
     }
 
-    // D07 — a halted implicit init transition.
-    //   TS  (node): init:'A' with onBeforeTransition returning false leaves
-    //               state === 'none' — the state change (doTransit) never ran,
-    //               so the machine sits at the pseudo-state.
-    //   KT  : Machine assigns `state = initSpec` BEFORE running the lifecycle,
-    //         so a vetoed init hook still leaves the machine at 'A'.
+    // D07 — a halted implicit init transition. CORRECTED (parity):
+    //   TS  (node probe against dist/cjs, re-run before the fix): init:'A'
+    //       with onBeforeTransition returning false leaves state === 'none'
+    //       — the state change (doTransit, slot 6) never ran, so the machine
+    //       sits at the pseudo-state. A veto at a LATER slot (onEnterState)
+    //       leaves the state at 'A' — slot 6 already ran.
+    //   KT  : Machine now starts the string init at the pseudo-state and lets
+    //         the init lifecycle's slot 6 move it, exactly like the TS core
+    //         (jsm.ts constructor: state = config.init.from; doTransit is the
+    //         slot-6 observer).
     @Test
-    fun d07_kotlinKeepsTheInitStateEvenWhenInitHooksVeto() {
+    fun d07_vetoedInitTransitionLeavesTheStateAtThePseudoState() {
         val machine = Machine(
             spec(init = "A", transitions = listOf(t("go", "A", "B"))),
             hooks = mapOf("onBeforeTransition" to { false }),
         )
-        // Kotlin: state is already the init state
-        assertEquals("A", machine.state)
-        // TS would report state === "none"
+        // Parity: the veto lands before slot 6, state stays at the
+        // pre-init pseudo-state
+        assertEquals("none", machine.state)
+
+        // A veto at a later slot leaves the state at the init state: slot 6
+        // (the state change) already ran (TS probe: onEnterState veto -> 'A')
+        val later = Machine(
+            spec(init = "A", transitions = listOf(t("go", "A", "B"))),
+            hooks = mapOf("onEnterState" to { false }),
+        )
+        assertEquals("A", later.state)
     }
 
-    // D08 — a halted custom init transition.
-    //   TS  (node): init {name:'boot',from:'booting',to:'complete'} with
-    //               onBeforeTransition returning false leaves state ===
-    //               'booting'.
-    //   KT  : runLifecycle's result is discarded and `state = to` runs
-    //         unconditionally, so the machine ends at 'complete'.
+    // D08 — a halted custom init transition. CORRECTED (parity):
+    //   TS  (node probe against dist/cjs, re-run before the fix):
+    //       init {name:'boot',from:'booting',to:'complete'} with
+    //       onBeforeTransition returning false leaves state === 'booting'
+    //       (the `from` — the pre-init state); init {name:'boot',to:'A'}
+    //       (no `from`) leaves state === 'none'; a veto at a later slot
+    //       (onEnterState) leaves the state at 'complete' (slot 6 ran).
+    //   KT  : Machine now starts the custom init at its `from` (or the
+    //         pseudo-state) and lets the init lifecycle's slot 6 move it;
+    //         the halted state is the pre-init value, as in the TS core.
     @Test
-    fun d08_kotlinMovesToTheCustomInitDestinationEvenWhenInitHooksVeto() {
+    fun d08_vetoedCustomInitTransitionLeavesTheStateAtItsFrom() {
         val machine = Machine(
             spec(init = mapOf("name" to "boot", "from" to "booting", "to" to "complete")),
             hooks = mapOf("onBeforeTransition" to { false }),
         )
-        // Kotlin: state is the custom init destination
-        assertEquals("complete", machine.state)
-        // TS would report state === "booting"
+        // Parity: the veto lands before slot 6, state stays at `from`
+        assertEquals("booting", machine.state)
+
+        // No `from`: the pre-init value is the pseudo-state 'none'
+        // (TS probe: {name:'boot',to:'A'} halted -> 'none')
+        val noFrom = Machine(
+            spec(init = mapOf("name" to "boot", "to" to "A")),
+            hooks = mapOf("onBeforeTransition" to { false }),
+        )
+        assertEquals("none", noFrom.state)
+
+        // A veto at a later slot leaves the state at the destination: slot 6
+        // already ran (TS probe: onEnterState veto -> 'complete')
+        val later = Machine(
+            spec(init = mapOf("name" to "boot", "from" to "booting", "to" to "complete")),
+            hooks = mapOf("onEnterState" to { false }),
+        )
+        assertEquals("complete", later.state)
     }
 
     // D09 — custom init object with only `from` (no `to`).
@@ -1141,24 +1211,45 @@ class ParityTest {
         assertEquals(listOf("onBeforeWordWithCase"), fired2)
     }
 
-    // D14 — several observers on the same hook id.
-    //   TS  (node): observe('onBeforeGo', a) then observe('onBeforeGo', b)
-    //               keeps BOTH; both run in attach order, and a `false` from
-    //               the first halts before the second runs.
-    //   KT  : observe() does `observers[hookId] = hook`, so the second
-    //         attachment REPLACES the first — only one observer per id.
-    //   `observe()` dynamic attachment is TypeScript-only per SUITE.md tier 3,
-    //   but the Kotlin engine exposes it, so the semantics differ observably.
+    // D14 — several observers on the same hook id. CORRECTED (parity):
+    //   TS  (node probe against dist/cjs, re-run before the fix):
+    //       observe('onBeforeGo', a) then observe('onBeforeGo', b) keeps
+    //       BOTH; both run in attach order ["first","second"]; a `false`
+    //       from the first halts the queue before the second runs (go()
+    //       returns false, state stays 'A'); observers on DIFFERENT ids
+    //       interleave per SLOT, not per attach order (['a1','a2','t1','t2']
+    //       for slots before + transition).
+    //   KT  : observers are now a per-id LIST appended by observe(); the
+    //         queue runs all of them in attach order and the first `false`
+    //         halts.
     @Test
-    fun d14_kotlinObserveReplacesInsteadOfAppending() {
+    fun d14_observeAccumulatesObserversOnTheSameId() {
         val fired = mutableListOf<String>()
         val machine = Machine(spec(init = "A", transitions = listOf(t("go", "A", "B"))))
         machine.observe("onBeforeGo") { _: LifecycleContext -> fired.add("first") }
         machine.observe("onBeforeGo") { _: LifecycleContext -> fired.add("second") }
         machine.fire("go")
-        // Kotlin: the first observer was replaced
-        assertEquals(listOf("second"), fired)
-        // TS would run ["first","second"]
+        // Parity: both observers run, in attach order
+        assertEquals(listOf("first", "second"), fired)
+        assertEquals("B", machine.state)
+
+        // a `false` from the first halts before the second runs (TS probe)
+        val halted = mutableListOf<String>()
+        val machine2 = Machine(spec(init = "A", transitions = listOf(t("go", "A", "B"))))
+        machine2.observe("onBeforeGo") { _: LifecycleContext -> halted.add("first"); false }
+        machine2.observe("onBeforeGo") { _: LifecycleContext -> halted.add("second") }
+        assertFalse(machine2.fire("go"))
+        assertEquals(listOf("first"), halted)
+        assertEquals("A", machine2.state)
+
+        // observers on different ids run per SLOT, not per attach order
+        val order = mutableListOf<String>()
+        val machine3 = Machine(spec(init = "A", transitions = listOf(t("go", "A", "B"))))
+        machine3.observe("onTransition") { _: LifecycleContext -> order.add("t1") }
+        machine3.observe("onTransition") { _: LifecycleContext -> order.add("t2") }
+        machine3.observe("onBeforeGo") { _: LifecycleContext -> order.add("a1") }
+        machine3.fire("go")
+        assertEquals(listOf("a1", "t1", "t2"), order)
     }
 
     // D15 — omitting `init` entirely.

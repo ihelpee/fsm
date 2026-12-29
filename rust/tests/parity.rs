@@ -758,3 +758,21 @@ fn probe_23_state_specific_noop_wins_over_wildcard_destination() {
     fire(&mut m2, "eat");
     assert!(m2.is("Z"));
 }
+/// TS parity (is with an ARRAY of states). TS probe (node, init 'A',
+/// step A->B): `is(['A','B'])` = true, `is(['Z'])` = false,
+/// `is('A')` = true, `is([])` = false.
+///
+/// Rust adaptation: `is(&str)` is kept unchanged (all existing call
+/// sites) and the list form is added as `is_any(&[&str])` — the
+/// idiomatic zero-breaking-change shape for a statically typed port.
+#[test]
+fn probe_is_with_array_of_states() {
+    let mut m = machine(InitSpec::Name("A".into()), vec![t("step", one("A"), Some("B"))]);
+    assert!(m.is("A"), "string form must keep working");
+    assert!(m.is_any(&["A", "B"]), "TS probe: is(['A','B']) = true");
+    assert!(!m.is_any(&["Z"]), "TS probe: is(['Z']) = false");
+    assert!(!m.is_any(&[]), "empty target list matches nothing");
+    assert!(fire(&mut m, "step"));
+    assert!(m.is_any(&["B", "A"]), "after step, is(['B','A']) = true");
+    assert!(!m.is("A"), "after step, is('A') = false");
+}

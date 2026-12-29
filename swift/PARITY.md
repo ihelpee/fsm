@@ -12,7 +12,11 @@ A suíte foi rodada via Docker:
 (obrigatório: a máquina local só tem Command Line Tools, sem XCTest).
 
 **Resultado da rodada:** 73 testes, 0 falhas — ContractTests (10) + SuiteTests (31)
-+ **ParityTests (32: 21 de prova de paridade + 11 de divergência documentada)**.
++ **ParityTests (32: 22 de prova de paridade + 10 de divergência documentada)**.
+
+> **Correção pós-auditoria (2026-12-29):** a linha #26 (`allStates` sem `'*'`)
+> foi corrigida na engine Swift — ver evidência dos probes P1/P2 abaixo. A
+> entrada passou de "divergência documentada" para "corrigida".
 
 ## Veredito geral
 
@@ -59,7 +63,7 @@ Legenda: ✅ PARIDADE · ⚠️ DIVERGÊNCIA (com evidência) · ➖ NÃO APLIC�
 | 23 | Init objeto só com `from` (sem `to`) | node: THROW na construção | Swift: SpecError.missingInit | ⚠️ DIVERGÊNCIA (surface, mesmo padrão da #21) — `testDivergenceInitObjectWithFromOnlyIsRejected` |
 | 24 | `to` como função (destino condicional, goto) | jsm.ts:147-148 `to.apply`; goto.test.ts; node: init com `to:()=> 'A'` → 'A' | linguagem de spec só aceita strings; não-String rejeitado | ➖ NÃO APLICÁVEL — contract v2 é spec-driven (strings); SUITE.md tier 3. `testDivergenceInitFunctionDestinationNotApplicable` |
 | 25 | `data`: objeto misturado na máquina, **mutável**; função aceita | config.ts:170-178; node: `fsm.v = 99` muta; `data: function(...args)` recebe args do construtor | `let data: [String: Any]` snapshot somente-leitura; só dicionário (Machine.swift:68, 119) | ⚠️ DIVERGÊNCIA (parcial) — leitura parity (contract v2: "readable"); mutabilidade e data-função não existem em Swift. `testDivergenceDataIsImmutableSnapshotInSwift` |
-| 26 | `allStates()`: ordem de registro, **sem** `'*'` | node: `['none','green','yellow','red','done']` | ordenado, **inclui `'*'`** (Machine.swift:126, 261-263) | ⚠️ DIVERGÊNCIA (documentada) — decisão já registrada em SuiteTests.testAllStates e ContractTests; conteúdo (menos `'*'`) parity como conjunto. `testDivergenceAllStatesIncludesWildcardAndSorts` |
+| 26 | `allStates()`: ordem de registro, **sem** `'*'` | node: `['none','green','yellow','red','done']` | ordenado, **sem `'*'`** (Machine.swift:122-126, loop de transições) | ✅ CORRIGIDA — probes P1/P2 (node contra ts/dist/cjs): P1 `{init:'A',transitions:[{name:'noop',from:'A',to:'*'}]}` → TS `["none","A"]`; P2 `{init:'A',transitions:[{name:'any',from:'*',to:'B'}]}` → TS `["none","A","B"]` — o TS nunca lista `'*'`. Engine Swift corrigida (não insere mais `'*'` em knownStates); `'*'` continua chave do mapa de transições. `testParityAllStatesExcludesWildcard` |
 | 27 | `allTransitions()`: ordem de registro, **inclui `init`** implícito | node: `['init','go']` com init string | ordenado, só eventos declarados (Machine.swift:266-269) | ⚠️ DIVERGÊNCIA (documentada) — decisão registrada em SuiteTests.testAllTransitions; parity quando init é custom (transição declarada). `testDivergenceAllTransitionsOmitsImplicitInit`, `testParityCustomInitTransitionIsDeclared` |
 | 28 | `transitions()`: state-specific + wildcard | config.ts:234-237 (concatenação, ordem de registro) | união + **sorted** (Machine.swift:255-258) | ✅ PARIDADE (conteúdo) — contrato v2 exige "sorted"; mesmo conjunto. `testParityTransitionsContentMatchesTSSemantics` |
 | 29 | `is(target)`: igualdade de estado; TS aceita também array | jsm.ts:48-52 | `is(_ target: String)` (Machine.swift:211-213) | ✅ PARIDADE (string) — array é API TS-only (SUITE.md tier 3); decisão registrada em SuiteTests.testIs |
@@ -90,10 +94,11 @@ Legenda: ✅ PARIDADE · ⚠️ DIVERGÊNCIA (com evidência) · ➖ NÃO APLIC�
    machine"); mutabilidade e `data`-como-função são API TS. Decisão de design
    Swift (`let`). Risco baixo para contrato; limita portabilidade de padrões
    que mutam data em hooks.
-3. **Ordenação/composição de `allStates`/`allTransitions`** (#26-27): decisões
-   já documentadas nos testes existentes (Swift ordena e inclui `'*'` em
-   allStates; omite `init` implícito em allTransitions). Conteúdo parity como
-   conjunto; ordem é determinística em vez de registro.
+3. **Ordenação/composição de `allTransitions`** (#27): decisão já documentada
+   nos testes existentes (Swift omite `init` implícito). Conteúdo parity como
+   conjunto; ordem é determinística em vez de registro. A divergência de
+   `allStates` (#26, inclusão indevida de `'*'`) foi **corrigida** — evidência
+   dos probes P1/P2 na linha #26 da tabela.
 4. **Nomes reservados aceitos** (#34): sem dispatch dinâmico, o conceito de
    "reserved name" não existe em Swift — SUITE.md tier 1 conditioned.
 
@@ -105,7 +110,7 @@ handler custom de transição inválida, factory/apply, plugins, defineMachine,
 ## Testes de prova
 
 `swift/Tests/IhelpeeFsmTests/ParityTests.swift`: **32 testes**
-(21 `testParity*` provando igualdade, 11 `testDivergence*` fixando divergências
+(22 `testParity*` provando igualdade, 10 `testDivergence*` fixando divergências
 com evidência TS nos comentários). Cada teste carrega no doc comment a
 evidência do lado TS (probe node) e do lado Swift. Os testes de divergência
 asserem o comportamento ATUAL da engine e falham barulhento se a engine for

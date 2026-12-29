@@ -9,10 +9,24 @@ class InvalidTransition(
 ) : RuntimeException("transition is invalid in current state: $event from $fromState")
 
 /**
+ * Raised when firing an event while another transition is still in progress
+ * (reentrant fire from inside a lifecycle hook). Parity with the TypeScript
+ * core's `onPendingTransition` (jsm.ts): "transition is invalid while
+ * previous transition is still in progress". Follows the engine's idiom of a
+ * dedicated exception per fire-time failure (see [InvalidTransition]).
+ */
+class PendingTransition(
+    val event: String,
+    val fromState: String,
+) : RuntimeException("transition is invalid while previous transition is still in progress")
+
+/**
  * A custom init transition: `{ "init": { "name": "boot", "from": "booting", "to": "complete" } }`.
  * `from` defaults to the pseudo-state (TS core's `'none'`) and `to` to the
  * destination the machine ends up in. Construction runs the lifecycle for
- * `name` from `from` to `to` and the machine starts at `to`.
+ * `name` from `from` to `to` — the machine sits at `from` until the
+ * lifecycle's state-change step moves it to `to`, so a veto before that
+ * step leaves the machine at `from` (parity with the TS core).
  */
 class InitTransition(val name: String, val from: String?, val to: String?)
 
@@ -46,17 +60,30 @@ class Machine(spec: Map<String, Any?>, hooks: Map<String, (LifecycleContext) -> 
     /** The key/value pairs of `spec.data`, readable from the machine. */
     val data: Map<String, Any?>
 
-    private val observers = mutableMapOf<String, (LifecycleContext) -> Any?>()
+    // Parity with the TS core (jsm.ts `observe`): observers ACCUMULATE per
+    // hook id and all run, in attach order (a `false` from one halts before
+    // the later ones run). A plain map assignment would replace.
+    private val observers = mutableMapOf<String, MutableList<(LifecycleContext) -> Any?>>()
     private val states = mutableSetOf<String>()
     private val map = mutableMapOf<String, MutableMap<String, String>>()
     private val wildcard = mutableMapOf<String, String>()
     private val callbacks = mutableMapOf<String, Map<String, List<String>>>()
 
+    /**
+     * True while a transition (including the implicit init transition at
+     * construction) is running its lifecycle queue. Parity with the TS
+     * core's `pending` flag (jsm.ts `beginTransit`/`endTransit`/`failTransit`):
+     * `can()` answers false while pending and a reentrant `fire()` throws.
+     */
+    private var pending = false
+
     init {
         // Hooks attached before construction (e.g. for custom init
         // transition hooks, which run during construction) go through the
         // constructor parameter; dynamic observers attach later via observe.
-        observers.putAll(hooks)
+        hooks.forEach { (hookId, hook) ->
+            observers.getOrPut(hookId) { mutableListOf() }.add(hook)
+        }
 
         val initSpec = parseInit(spec["init"])
 
@@ -107,22 +134,40 @@ class Machine(spec: Map<String, Any?>, hooks: Map<String, (LifecycleContext) -> 
 
         when (initSpec) {
             is String -> {
-                state = initSpec
                 addState(initSpec)
-                // Construction fires the implicit `init` transition (from a
-                // pseudo-state to `spec.init`); hooks only run if they list `init`.
+                // Parity with the TS core (jsm.ts constructor: `state =
+                // config.init.from`, the pseudo-state for a string init):
+                // the machine starts at the pseudo-state and the init
+                // lifecycle's state-change step (slot 6) moves it to
+                // `spec.init`. A veto BEFORE slot 6 therefore leaves the
+                // machine at the pre-init pseudo-state 'none' (TS probe:
+                // `new SM({init:'A',...,methods:{onBeforeTransition:()=>false}}).state`
+                // === 'none'), while a veto AFTER slot 6 leaves it at the
+                // init state (TS probe with an onEnterState veto: 'A').
+                state = PSEUDO_STATE
                 runLifecycle(INIT_EVENT, PSEUDO_STATE, initSpec)
             }
             is InitTransition -> {
                 val name = initSpec.name
                 val to = initSpec.to ?: ""
+                val from = initSpec.from ?: PSEUDO_STATE
                 if (initSpec.from != null) addState(initSpec.from)
-                map.getOrPut(initSpec.from ?: PSEUDO_STATE) { mutableMapOf() }[name] = to
-                // The custom init transition runs the full lifecycle
-                // (contracts/SUITE.md: custom init transition hooks).
-                runLifecycle(name, initSpec.from ?: PSEUDO_STATE, to)
-                state = to
+                map.getOrPut(from) { mutableMapOf() }[name] = to
+                // The destination is a known state even when the init
+                // lifecycle is vetoed (TS probe: a halted custom init still
+                // lists `to` in allStates()).
                 addState(to)
+                // Parity with the TS core: the machine starts at the custom
+                // init's `from` (the pseudo-state 'none' when absent) and
+                // the init lifecycle's state-change step moves it to `to`.
+                // A veto before that step leaves the state at `from`
+                // (TS probe: {name:'boot',from:'booting',to:'complete'}
+                // halted at onBeforeTransition -> 'booting'; {name:'boot',
+                // to:'A'} halted -> 'none'), a veto after it leaves the
+                // state at `to`. The lifecycle result is deliberately not
+                // consulted: halting is expressed through the state.
+                state = from
+                runLifecycle(name, from, to)
             }
             else -> error("fsm: unreachable init shape")
         }
@@ -156,30 +201,40 @@ class Machine(spec: Map<String, Any?>, hooks: Map<String, (LifecycleContext) -> 
     fun `is`(targets: List<String>): Boolean = targets.any { it == state }
 
     /** True when `event` is available from the current state. */
-    fun can(event: String): Boolean =
-        map[state]?.containsKey(event) == true || wildcard.containsKey(event)
+    fun can(event: String): Boolean = !pending &&
+        (map[state]?.containsKey(event) == true || wildcard.containsKey(event))
 
     /** The negation of [can]. */
     fun cannot(event: String): Boolean = !can(event)
 
     /**
      * Attaches a dynamic hook under [hookId] (parity with the TypeScript
-     * core's `observe`). When a queued hook has an observer, the observer
-     * runs instead of the default no-op; returning the boolean `false`
-     * halts the transition.
+     * core's `observe`). Observers ACCUMULATE: several observers on the same
+     * id all run, in attach order, and the boolean `false` returned by any of
+     * them halts the transition before the later observers run (TS probe:
+     * `observe('onBeforeGo', a)` + `observe('onBeforeGo', b)` -> both run in
+     * registration order; `a` returning false stops the queue before `b`).
      */
     fun observe(hookId: String, hook: (LifecycleContext) -> Any?) {
-        observers[hookId] = hook
+        observers.getOrPut(hookId) { mutableListOf() }.add(hook)
     }
 
     /**
      * Runs the event. Throws [InvalidTransition] when unavailable (state
-     * unchanged); runs the lifecycle and returns `true`, or returns `false`
-     * when a hook halts the transition.
+     * unchanged) or [PendingTransition] when another transition is still in
+     * progress (reentrant fire from inside a lifecycle hook — parity with the
+     * TS core's "transition is invalid while previous transition is still in
+     * progress"); otherwise runs the lifecycle and returns `true`, or returns
+     * `false` when a hook halts the transition.
      */
     fun fire(event: String): Boolean {
         val resolved = map[state]?.get(event) ?: wildcard[event]
             ?: throw InvalidTransition(event, state)
+        // Parity with the TS core's transit() ordering: an unresolved
+        // destination is an invalid transition first; the pending guard is
+        // checked after resolution (jsm.ts transit: `if (!to) ...` before
+        // `if (this.isPending()) ...`).
+        if (pending) throw PendingTransition(event, state)
         // A wildcard destination (or a missing `to`) is a no-op: the machine
         // stays in its current state (parity with the TypeScript core).
         val to = if (resolved == WILDCARD) state else resolved
@@ -203,58 +258,72 @@ class Machine(spec: Map<String, Any?>, hooks: Map<String, (LifecycleContext) -> 
      * [to]. A hook returning the boolean `false` stops the queue and this
      * returns `false`; halts before the state-change step leave the state
      * unchanged, halts after it leave the state already changed.
+     *
+     * The queue runs with the [pending] flag set (parity with the TS core's
+     * `beginTransit`/`endTransit`/`failTransit` around `observeEvents`), so
+     * `can()` is false and reentrant `fire()` throws for the whole queue —
+     * including the implicit init transition at construction (TS probe:
+     * `isPending()` is true inside an init hook). The flag is cleared even
+     * when a hook throws.
      */
     private fun runLifecycle(event: String, from: String, to: String): Boolean {
         val changed = from != to
         val context = LifecycleContext(event, from, to, event)
 
-        fun runHook(hookId: String): Boolean {
-            val hook = observers[hookId] ?: return true
-            return hook(context) != false
+        pending = true
+        try {
+            fun runHook(hookId: String): Boolean {
+                val hooks = observers[hookId] ?: return true
+                // all observers run in attach order; the first `false` halts
+                // the queue before the later observers run (TS probe D14b)
+                return hooks.all { it(context) != false }
+            }
+
+            // A hook runs when its family's callbacks register the event OR a
+            // dynamic observer is attached (parity with the TS core, where the
+            // runner registers methods for every hook id).
+            fun active(family: String, hookId: String, matches: () -> Boolean): Boolean =
+                observers.containsKey(hookId) || matches()
+
+            // 1 — onBeforeTransition (always)
+            if (active("onBeforeTransition", "onBeforeTransition") { fires("onBeforeTransition", event) }
+                && !runHook("onBeforeTransition")) return false
+            // 2 — onBefore<Event> (always)
+            if (active("onBefore", "onBefore" + cap(event)) { fires("onBefore", event) }
+                && !runHook("onBefore" + cap(event))) return false
+            // 3 — onLeaveState (from != to)
+            if (changed && active("onLeaveState", "onLeaveState") { fires("onLeaveState", event) }
+                && !runHook("onLeaveState")) return false
+            // 4 — onLeave<State> (from != to, state = from)
+            if (changed && active("onLeave", "onLeave" + cap(from)) { firesForState("onLeave", from, event) }
+                && !runHook("onLeave" + cap(from))) return false
+            // 5 — onTransition (always)
+            if (active("onTransition", "onTransition") { fires("onTransition", event) }
+                && !runHook("onTransition")) return false
+            // 6 — the state change
+            state = to
+            // 7 — onEnterState (from != to)
+            if (changed && active("onEnterState", "onEnterState") { fires("onEnterState", event) }
+                && !runHook("onEnterState")) return false
+            // 8 — onEnter<State> (from != to, state = to)
+            if (changed && active("onEnter", "onEnter" + cap(to)) { firesForState("onEnter", to, event) }
+                && !runHook("onEnter" + cap(to))) return false
+            // 9 — on<State> (from != to, state = to)
+            if (changed && active("onState", "on" + cap(to)) { firesForState("onState", to, event) }
+                && !runHook("on" + cap(to))) return false
+            // 10 — onAfterTransition (always)
+            if (active("onAfterTransition", "onAfterTransition") { fires("onAfterTransition", event) }
+                && !runHook("onAfterTransition")) return false
+            // 11 — onAfter<Event> (always)
+            if (active("onAfter", "onAfter" + cap(event)) { fires("onAfter", event) }
+                && !runHook("onAfter" + cap(event))) return false
+            // 12 — on<Event> (always)
+            if (active("on", "on" + cap(event)) { fires("on", event) }
+                && !runHook("on" + cap(event))) return false
+            return true
+        } finally {
+            pending = false
         }
-
-        // A hook runs when its family's callbacks register the event OR a
-        // dynamic observer is attached (parity with the TS core, where the
-        // runner registers methods for every hook id).
-        fun active(family: String, hookId: String, matches: () -> Boolean): Boolean =
-            observers.containsKey(hookId) || matches()
-
-        // 1 — onBeforeTransition (always)
-        if (active("onBeforeTransition", "onBeforeTransition") { fires("onBeforeTransition", event) }
-            && !runHook("onBeforeTransition")) return false
-        // 2 — onBefore<Event> (always)
-        if (active("onBefore", "onBefore" + cap(event)) { fires("onBefore", event) }
-            && !runHook("onBefore" + cap(event))) return false
-        // 3 — onLeaveState (from != to)
-        if (changed && active("onLeaveState", "onLeaveState") { fires("onLeaveState", event) }
-            && !runHook("onLeaveState")) return false
-        // 4 — onLeave<State> (from != to, state = from)
-        if (changed && active("onLeave", "onLeave" + cap(from)) { firesForState("onLeave", from, event) }
-            && !runHook("onLeave" + cap(from))) return false
-        // 5 — onTransition (always)
-        if (active("onTransition", "onTransition") { fires("onTransition", event) }
-            && !runHook("onTransition")) return false
-        // 6 — the state change
-        state = to
-        // 7 — onEnterState (from != to)
-        if (changed && active("onEnterState", "onEnterState") { fires("onEnterState", event) }
-            && !runHook("onEnterState")) return false
-        // 8 — onEnter<State> (from != to, state = to)
-        if (changed && active("onEnter", "onEnter" + cap(to)) { firesForState("onEnter", to, event) }
-            && !runHook("onEnter" + cap(to))) return false
-        // 9 — on<State> (from != to, state = to)
-        if (changed && active("onState", "on" + cap(to)) { firesForState("onState", to, event) }
-            && !runHook("on" + cap(to))) return false
-        // 10 — onAfterTransition (always)
-        if (active("onAfterTransition", "onAfterTransition") { fires("onAfterTransition", event) }
-            && !runHook("onAfterTransition")) return false
-        // 11 — onAfter<Event> (always)
-        if (active("onAfter", "onAfter" + cap(event)) { fires("onAfter", event) }
-            && !runHook("onAfter" + cap(event))) return false
-        // 12 — on<Event> (always)
-        if (active("on", "on" + cap(event)) { fires("on", event) }
-            && !runHook("on" + cap(event))) return false
-        return true
     }
 
     /**

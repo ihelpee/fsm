@@ -320,7 +320,7 @@ final class SuiteTests: XCTestCase {
             ]
         ))
 
-        XCTAssertEqual(machine.allStates(), ["*", "green", "none", "red", "yellow"])
+        XCTAssertEqual(machine.allStates(), ["green", "none", "red", "yellow"])
         XCTAssertEqual(machine.allTransitions(), ["clear", "panic", "start", "warn"])
 
         XCTAssertEqual(machine.state, "none")
@@ -728,7 +728,7 @@ final class SuiteTests: XCTestCase {
         ])
 
         XCTAssertEqual(machine.state, "A")
-        XCTAssertEqual(machine.allStates(), ["*", "A", "B", "C", "none"])
+        XCTAssertEqual(machine.allStates(), ["A", "B", "C", "none"])
         XCTAssertEqual(machine.allTransitions(), ["boot", "step1", "step2"])
         XCTAssertEqual(machine.transitions(), ["step1"])
     }
@@ -812,9 +812,10 @@ final class SuiteTests: XCTestCase {
         ))
 
         // the Swift engine sorts (contract: "every state ... sorted"); the
-        // TS core lists in registration order and includes the wildcard
-        // pseudo-state "*" and the init pseudo-state "none".
-        XCTAssertEqual(machine.allStates(), ["*", "done", "green", "none", "red", "yellow"])
+        // TS core lists in registration order. Both sides exclude the
+        // wildcard pseudo-state "*" (node probe P1/P2: allStates never
+        // contains '*') and include the init pseudo-state "none".
+        XCTAssertEqual(machine.allStates(), ["done", "green", "none", "red", "yellow"])
     }
 
     func testAllTransitions() throws {
@@ -987,7 +988,7 @@ final class SuiteTests: XCTestCase {
         ))
 
         XCTAssertEqual(machine.state, "A")
-        XCTAssertEqual(machine.allStates(), ["*", "A", "B", "C", "none"])
+        XCTAssertEqual(machine.allStates(), ["A", "B", "C", "none"])
         XCTAssertEqual(machine.allTransitions(), ["step1", "step2"])
         XCTAssertEqual(machine.transitions(), ["step1"])
     }
@@ -1004,7 +1005,7 @@ final class SuiteTests: XCTestCase {
         ))
 
         XCTAssertEqual(machine.state, "none")
-        XCTAssertEqual(machine.allStates(), ["*", "A", "B", "C", "none"])
+        XCTAssertEqual(machine.allStates(), ["A", "B", "C", "none"])
         XCTAssertEqual(machine.allTransitions(), ["init", "step1", "step2"])
         XCTAssertEqual(machine.transitions(), ["init"])
     }

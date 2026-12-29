@@ -929,3 +929,49 @@ func TestParityGoFiresInitHooksWithoutInitSpecDocumented(t *testing.T) {
 		"onAfterTransition", "onAfterInit", "onInit",
 	})
 }
+
+//--------------------------------------------------------------------------
+// N. is() with an ARRAY of states (parity adaptation).
+//
+// TS ground truth (node probe, machine init 'A', step A->B):
+//   is(['A','B']) -> true    (membership: current state in list)
+//   is(['Z'])     -> false
+//   is('A')       -> true    (string form still works)
+//   is([])        -> false   (empty list matches nothing)
+//
+// Go adaptation: variadic `Is(targets ...string)`. Single-argument call
+// sites (Is("x")) keep working unchanged; multiple arguments express the
+// TS array form.
+
+func TestParityIsWithArray(t *testing.T) {
+	m := mustNew(t, Spec{
+		Init:        "A",
+		Transitions: []Transition{{Name: "step", From: "A", To: "B"}},
+	})
+
+	if !m.Is("A") {
+		t.Fatalf(`Is("A") = false, want true (string form unchanged)`)
+	}
+	if !m.Is("A", "B") {
+		t.Fatalf(`Is("A","B") = false, want true (TS is(['A','B']) probe)`)
+	}
+	if m.Is("Z") {
+		t.Fatalf(`Is("Z") = true, want false (TS is(['Z']) probe)`)
+	}
+	if m.Is("X", "Y", "Z") {
+		t.Fatalf(`Is("X","Y","Z") = true, want false`)
+	}
+	if m.Is() {
+		t.Fatalf(`Is() = true, want false (empty target set matches nothing)`)
+	}
+
+	if _, err := m.Fire("step"); err != nil {
+		t.Fatalf("fire(step): unexpected error: %v", err)
+	}
+	if !m.Is("B", "A") {
+		t.Fatalf(`after step, Is("B","A") = false, want true`)
+	}
+	if m.Is("A") {
+		t.Fatalf(`after step, Is("A") = true, want false`)
+	}
+}

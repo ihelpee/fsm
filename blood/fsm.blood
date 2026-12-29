@@ -131,6 +131,13 @@ pub fn Machine.iter_any(m: Machine, pred: (HookSlot) -> bool) -> bool {
 /// True when the current state equals `target`.
 pub fn Machine.is(m: Machine, target: str) -> bool { m.state == target }
 
+/// True when the current state is included in `targets` (TS parity: the
+/// TS core accepts `is(string)` OR `is(array)`). Blood has no method
+/// overloading, so the list form is a separate method — a syntax
+/// adaptation with equivalent behaviour (probe TS: is(['A','B'])=true,
+/// is(['Z'])=false, is([])=false).
+pub fn Machine.is_in(m: Machine, targets: Vec<str>) -> bool { targets.contains(m.state) }
+
 /// True when `event` is available from the current state: the
 /// state-specific mapping wins, otherwise the wildcard `*` mapping.
 /// Unknown events are never available (parity with the TypeScript core,

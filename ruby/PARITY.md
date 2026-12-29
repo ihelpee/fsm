@@ -102,7 +102,7 @@ superfície TS-only fora do contrato).
 | D7 | Contexto do lifecycle (`event` mutável, ref `fsm`) | `{transition,from,to,fsm,event(id do hook)}` | `{event,from,to,transition}` (evento estável) | Nenhum contra o contrato — Ruby segue o README do contract v2; o core TS diverge do próprio contrato |
 | D8 | Superfície do erro de transição inválida | `Exception` JS com `{transition,from,to,current}` | `InvalidTransition` com `{event,from_state}` | Baixo — idiomático; comportamento de contrato (raise + estado intacto) igual |
 | D9 | `init` ausente | default `'none'` | ArgumentError | Baixo — decisão documentada; schema exige init |
-| D11 | Vetar o init custom na construção | possível via methods; estado fica em `from` | não expressível (observe pós-construção; callbacks são no-op) | Baixo — fora do contrato (contract v2 exige reset do log pós-construção) |
+| D11 | Vetar o init custom na construção | possível via methods; estado fica em `from` | não expressível (observe pós-construção; callbacks são no-op) | Baixo — fora do contrato (contract v2 exige reset do log pós-construção). **Nota de simetria (PARITY-GAPS.md P3):** o padrão "spec.callbacks registra no-op" é o mesmo do Rust (rust/PARITY.md — os callbacks do spec não têm efeito observável; o comportamento real vem via observe()). Decisão registrada: manter — o veto no init é superfície TS-only e o contrato v2 já exige reset do log pós-construção |
 | D12 | `data` como função | avaliada no init | Proc armazenado como valor | Baixo — superfície TS-only; schema só permite objeto |
 
 ## Exclusões justificadas (TS-only, SUITE.md tier 3 — não portadas de propósito)
