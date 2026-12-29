@@ -1,6 +1,6 @@
 {
   "name": "halt-positions",
-  "description": "Halt at every vettable lifecycle position (GT-6): veto at positions 1-5 leaves the state unchanged; veto at positions 7-12 leaves the state already changed; fire always returns false; only the strict boolean false vetoes.",
+  "description": "Halt at every vettable lifecycle position (GT-6 complete): veto at positions 1-5 leaves the state unchanged; veto at positions 7-12 leaves the state already changed; fire always returns false. Event-specific and generic hooks are both covered: the veto hook is attached AFTER construction (observe), so the implicit init transition is not vetoed.",
   "spec": {
     "init": "closed",
     "transitions": [
@@ -151,6 +151,77 @@
         "state": "opened",
         "veto": "onAfterOpen",
         "notRun": [
+          "onOpen"
+        ]
+      },
+      {
+        "setup": [],
+        "event": "open",
+        "state": "closed",
+        "veto": "onBeforeTransition",
+        "notRun": [
+          "onBeforeOpen",
+          "onLeaveState",
+          "onLeaveClosed",
+          "onTransition",
+          "onEnterState",
+          "onEnterOpened",
+          "onOpened",
+          "onAfterTransition",
+          "onAfterOpen",
+          "onOpen"
+        ]
+      },
+      {
+        "setup": [],
+        "event": "open",
+        "state": "closed",
+        "veto": "onLeaveState",
+        "notRun": [
+          "onLeaveClosed",
+          "onTransition",
+          "onEnterState",
+          "onEnterOpened",
+          "onOpened",
+          "onAfterTransition",
+          "onAfterOpen",
+          "onOpen"
+        ]
+      },
+      {
+        "setup": [],
+        "event": "open",
+        "state": "closed",
+        "veto": "onTransition",
+        "notRun": [
+          "onEnterState",
+          "onEnterOpened",
+          "onOpened",
+          "onAfterTransition",
+          "onAfterOpen",
+          "onOpen"
+        ]
+      },
+      {
+        "setup": [],
+        "event": "open",
+        "state": "opened",
+        "veto": "onEnterState",
+        "notRun": [
+          "onEnterOpened",
+          "onOpened",
+          "onAfterTransition",
+          "onAfterOpen",
+          "onOpen"
+        ]
+      },
+      {
+        "setup": [],
+        "event": "open",
+        "state": "opened",
+        "veto": "onAfterTransition",
+        "notRun": [
+          "onAfterOpen",
           "onOpen"
         ]
       }

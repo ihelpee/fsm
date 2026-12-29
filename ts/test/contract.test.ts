@@ -367,18 +367,22 @@ describe('fsm contract v2', () => {
             const fired: string[] = [];
             const loggers: Record<string, (...args: any[]) => any> = {};
             hookIds.forEach((id) => {
-              if (id === c.veto) {
-                loggers[id] = () => {
-                  fired.push(id);
-                  return false;
-                };
-              } else {
-                loggers[id] = () => {
-                  fired.push(id);
-                };
-              }
+              loggers[id] = () => {
+                fired.push(id);
+              };
             });
             const fsm = buildMachine(fixture.spec, loggers);
+            // The veto is attached AFTER construction (observe), exactly like
+            // the exceptions block: the constructor fires the implicit init
+            // transition, and generic hook ids (onBeforeTransition,
+            // onTransition, ...) fire there too — a veto registered at build
+            // time would veto the init itself and leave the machine in the
+            // pseudo-state. observe() appends the veto runner after the
+            // logging one, so the queue still runs the full position order.
+            fsm.observe(c.veto, () => {
+              fired.push(c.veto);
+              return false;
+            });
             fired.length = 0;
             c.setup.forEach((event) => {
               expect(fsm[methodFor(event)]()).toBe(true);
